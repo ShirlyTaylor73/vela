@@ -7,7 +7,7 @@ use std::sync::OnceLock;
 
 use dispatch2::run_on_main;
 use objc2_app_kit::{NSWindowCollectionBehavior, NSWindowStyleMask};
-use tauri::{Manager, WebviewWindow};
+use tauri::{window::Color, Manager, WebviewWindow};
 use tauri_nspanel::{tauri_panel, ManagerExt, PanelHandle, WebviewWindowExt};
 
 tauri_panel! {
@@ -31,6 +31,12 @@ pub(super) fn convert(app: &tauri::AppHandle) {
     match window.to_panel::<CardPanel>() {
         Ok(panel) => {
             configure(&panel);
+            // The page draws the rounded card, so the window behind it must not
+            // paint its square corners. The system shadow then follows the card.
+            panel.set_transparent(true);
+            if let Err(err) = window.set_background_color(Some(Color(0, 0, 0, 0))) {
+                eprintln!("Vela card keeps square corners: {err}");
+            }
             let _ = PANEL.set(panel);
         }
         Err(err) => eprintln!("Vela could not turn the card into a panel: {err}"),

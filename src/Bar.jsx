@@ -5,11 +5,8 @@ import { platform, watchPlatform } from "./platform";
 import "./tokens.css";
 import "./bar.css";
 
-const TIP_KEY = "vela.bar.tipSeen";
-
 function Bar() {
   const actions = () => (platform().speech ? "译 / 释 / 润 / 读" : "译 / 释 / 润");
-  const [showTip, setShowTip] = createSignal(false);
   const [near, setNear] = createSignal(false);
   let ignoreUntil = 0;
 
@@ -17,10 +14,6 @@ function Bar() {
     if (Date.now() < ignoreUntil) return;
     // 只取词并打开结果卡，不自动跑译/释/润——等用户在卡片上点四个字之一。
     invoke("bar_pick", { action: "choose" });
-    if (!localStorage.getItem(TIP_KEY)) {
-      localStorage.setItem(TIP_KEY, "1");
-      setShowTip(false);
-    }
   }
 
   onMount(() => {
@@ -28,10 +21,7 @@ function Bar() {
     listen("bar:show", () => {
       ignoreUntil = Date.now() + 180;
       invoke("bar_layout", { mode: "collapsed" });
-      if (!localStorage.getItem(TIP_KEY)) setShowTip(true);
     }).then((u) => unsubs.push(u));
-
-    listen("bar:hide", () => setShowTip(false)).then((u) => unsubs.push(u));
 
     const onKey = (e) => {
       if (e.key === "Escape") invoke("bar_hide");
@@ -61,11 +51,6 @@ function Bar() {
           V
         </span>
       </button>
-      {showTip() && (
-        <div class="bar-tip" role="status">
-          点开后选：{actions()}
-        </div>
-      )}
     </div>
   );
 }
