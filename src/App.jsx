@@ -399,6 +399,13 @@ function App() {
     }
   }
 
+  // 免费 AI 同一网络两次请求至少隔 45 秒，等待时说明原因，免得像卡住。
+  const FreeQueueHint = () => (
+    <Show when={aiSource() === "free"}>
+      <div class="ai-generating">免费 AI 可能需要排队，最长约 1 分钟</div>
+    </Show>
+  );
+
   function swapResults() {
     setPrimary((p) => (p === "ai" ? "mt" : "ai"));
   }
@@ -942,6 +949,7 @@ function App() {
               </div>
               <Show when={aiStatus() === "loading" && !aiText()}>
                 <div class="skeleton"><div class="sk" /></div>
+                <FreeQueueHint />
               </Show>
               <Show when={aiText()}>
                 <div class="result-text">{aiText()}</div>
@@ -958,6 +966,7 @@ function App() {
               <div class="result-label">{aiLabel()}</div>
               <Show when={aiStatus() === "loading" && !aiText()}>
                 <div class="skeleton"><div class="sk" /><div class="sk" /></div>
+                <FreeQueueHint />
               </Show>
               <Show when={aiText()}>
                 <div class="result-text">{aiText()}</div>
@@ -973,6 +982,7 @@ function App() {
               </Show>
               <Show when={aiGenerating()}>
                 <div class="ai-generating">AI 生成中…</div>
+                <FreeQueueHint />
               </Show>
               <Show when={aiError()}>
                 <div class="ai-error-note">{aiError()}</div>
@@ -1037,6 +1047,7 @@ function App() {
           <div class="result-label">AI · {aiEngineLabel()}</div>
           <Show when={aiStatus() === "loading" && !aiText()}>
             <div class="skeleton"><div class="sk" /><div class="sk" /></div>
+            <FreeQueueHint />
           </Show>
           <Show when={mode() === "polish" && aiText()}>
             <div class="diff-view">

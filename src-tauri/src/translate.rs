@@ -2,19 +2,28 @@
 //! Translation text is not stored.
 
 use std::cmp::Reverse;
+use std::future::Future;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::LazyLock;
 use std::time::Duration;
 
 use async_trait::async_trait;
-use futures_util::StreamExt;
-use tokio::sync::watch;
+use futures_util::{Stream, StreamExt};
+use tokio::sync::{watch, Mutex, MutexGuard};
 
 static AI_GEN: AtomicU64 = AtomicU64::new(1);
 static CANCEL_TX: LazyLock<watch::Sender<u64>> = LazyLock::new(|| watch::channel(1).0);
 
 const CANCELLED: &str = "cancelled";
+
+const FREE_URL: &str = "https://text.pollinations.ai/openai";
+/// The free service answers one request at a time per network, at least 45
+/// seconds apart, and may stay busy for minutes after a dropped connection. So
+/// its requests queue here, and a cancelled one is read to the end in the
+/// background instead of being dropped.
+static FREE_SLOT: Mutex<()> = Mutex::const_new(());
+type Slot = Option<MutexGuard<'static, ()>>;
 
 static HTTP_CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
     reqwest::Client::builder()
@@ -135,7 +144,7 @@ struct OpenAiPreset {
 fn openai_preset(source: &str) -> Option<OpenAiPreset> {
     Some(match source {
         "free" => OpenAiPreset {
-            url: "https://text.pollinations.ai/openai",
+            url: FREE_URL,
             model: "openai",
             empty_error: "AI 没有返回内容。",
             needs_key: false,
@@ -815,8 +824,10 @@ async fn chat_translation(
         "messages": [{ "role": "user", "content": prompt }]
     });
     // 本机 Ollama 是 CPU/GPU 推理，冷启动可能很慢，超时放宽到 5 分钟；
-    // 云端服务 45 秒仍足够。
-    let timeout = if url.starts_with("http://localhost:11434") || url.starts_with("http://127.0.0.1:11434") {
+    // 免费服务会把流式请求挂起到下一个名额（最长约 45 秒）；其他云端服务 45 秒足够。
+    let timeout = if url == FREE_URL {
+        Duration::from_secs(150)
+    } else if url.starts_with("http://localhost:11434") || url.starts_with("http://127.0.0.1:11434") {
         Duration::from_secs(300)
     } else {
         Duration::from_secs(45)
@@ -829,16 +840,34 @@ async fn chat_translation(
         request = request.header("Authorization", format!("Bearer {key}"));
     }
     let secrets: Vec<&str> = bearer.into_iter().collect();
+    let slot: Slot = if url == FREE_URL {
+        tokio::select! {
+            _ = cancel_rx.changed() => return Err(CANCELLED.into()),
+            slot = FREE_SLOT.lock() => Some(slot),
+        }
+    } else {
+        None
+    };
+    let mut sending = Box::pin(request.send());
     let response = tokio::select! {
         _ = cancel_rx.changed() => {
+            finish_in_background(slot, async move {
+                if let Ok(response) = sending.await {
+                    drain(response.bytes_stream()).await;
+                }
+            });
             return Err(CANCELLED.into());
         }
-        response = request.send() => response.map_err(|err| redact(err.to_string(), &secrets))?,
+        response = &mut sending => response.map_err(|err| redact(err.to_string(), &secrets))?,
     };
     if AI_GEN.load(Ordering::SeqCst) != epoch {
+        finish_in_background(slot, drain(response.bytes_stream()));
         return Err(CANCELLED.into());
     }
     let status = response.status();
+    if slot.is_some() && matches!(status.as_u16(), 402 | 429) {
+        return Err(FREE_BUSY.into());
+    }
     if !status.is_success() {
         let body = read_error_body(response).await;
         return Err(http_error(status, &body, &secrets));
@@ -861,11 +890,13 @@ async fn chat_translation(
     let mut acc = String::new();
     loop {
         if AI_GEN.load(Ordering::SeqCst) != epoch {
+            finish_in_background(slot, drain(stream));
             return Err(CANCELLED.into());
         }
         let item = tokio::select! {
             changed = cancel_rx.changed() => {
                 if changed.is_err() || AI_GEN.load(Ordering::SeqCst) != epoch {
+                    finish_in_background(slot, drain(stream));
                     return Err(CANCELLED.into());
                 }
                 continue;
@@ -895,6 +926,25 @@ async fn chat_translation(
     } else {
         Ok(translated)
     }
+}
+
+const FREE_BUSY: &str = "免费 AI 正忙：同一网络一次只能处理一个请求，两次至少间隔 45 秒，每天最多 100 次。请稍后再试，或在设置里换用其他 AI 引擎。";
+
+/// Let a cancelled request to the free service run to its end, keeping its slot
+/// until then. Requests to other services (no slot) are simply dropped.
+fn finish_in_background(slot: Slot, rest: impl Future<Output = ()> + Send + 'static) {
+    if let Some(slot) = slot {
+        tokio::spawn(async move {
+            rest.await;
+            drop(slot);
+        });
+    }
+}
+
+/// Read a response to its end and discard it.
+async fn drain<T, E>(stream: impl Stream<Item = Result<T, E>>) {
+    let mut stream = std::pin::pin!(stream);
+    while let Some(Ok(_)) = stream.next().await {}
 }
 
 fn absorb_sse(pending: &mut String, acc: &mut String, on_chunk: &(dyn Fn(String) + Send + Sync)) {
@@ -1067,6 +1117,20 @@ mod tests {
         });
         assert_eq!(acc, "He");
         assert_eq!(seen.lock().unwrap().as_str(), "He");
+    }
+
+    #[tokio::test]
+    async fn a_cancelled_free_request_keeps_its_slot_until_it_ends() {
+        let (tx, rx) = tokio::sync::oneshot::channel::<()>();
+        let slot = FREE_SLOT.lock().await;
+        finish_in_background(Some(slot), async move {
+            let _ = rx.await;
+        });
+        let next = tokio::time::timeout(Duration::from_millis(50), FREE_SLOT.lock()).await;
+        assert!(next.is_err(), "the next request must wait");
+        tx.send(()).unwrap();
+        let next = tokio::time::timeout(Duration::from_secs(1), FREE_SLOT.lock()).await;
+        assert!(next.is_ok(), "the slot is free again");
     }
 
     #[test]
