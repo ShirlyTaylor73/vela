@@ -1,23 +1,21 @@
 import { createSignal, onCleanup, onMount } from "solid-js";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { platform, watchPlatform } from "./platform";
 import "./tokens.css";
 import "./bar.css";
 
 function Bar() {
-  const actions = () => (platform().speech ? "译 / 释 / 润 / 读" : "译 / 释 / 润");
   const [near, setNear] = createSignal(false);
   let ignoreUntil = 0;
 
   function openPanel() {
     if (Date.now() < ignoreUntil) return;
-    // 只取词并打开结果卡，不自动跑译/释/润——等用户在卡片上点四个字之一。
-    invoke("bar_pick", { action: "choose" });
+    // 点开就翻译；释 / 润 / 读在结果卡顶部切换。
+    invoke("bar_pick", { action: "translate" });
   }
 
   onMount(() => {
-    const unsubs = [watchPlatform()];
+    const unsubs = [];
     listen("bar:show", () => {
       ignoreUntil = Date.now() + 180;
       invoke("bar_layout", { mode: "collapsed" });
@@ -43,8 +41,8 @@ function Bar() {
       <button
         type="button"
         class="bar-glyph"
-        aria-label="打开 Vela，选择功能"
-        title={`打开后选择：${actions()}`}
+        aria-label="用 Vela 翻译"
+        title="翻译"
         onClick={openPanel}
       >
         <span class="bar-glyph-mark" aria-hidden="true">

@@ -41,7 +41,7 @@ Apps are identified by process name on Windows and bundle identifier on macOS; t
 
 **IPC.** All Tauri commands, tray, global shortcuts and the main flows live in `src-tauri/src/lib.rs`. Adding a command takes three edits beyond the function: `generate_handler!` in `lib.rs`, a permission in `src-tauri/permissions/commands.toml`, and that permission in the capability file of each window that calls it (`src-tauri/capabilities/*.json`). Otherwise the call is denied at runtime.
 
-**Selection flow.** `platform::picker` listens for input on its own thread (low-level hooks on Windows, an event tap on macOS) and detects selection gestures, then shows the non-activating bar (it must never take focus, or the source app loses its selection). Clicking it calls `bar_pick` → `capture/` → `selection-captured` event → panel. With action `choose` the panel waits for the user to pick translate/explain/polish/speak. The `Ctrl+Alt+T` hotkey skips the bar and runs the action recommended by `suggest.rs` right away.
+**Selection flow.** `platform::picker` listens for input on its own thread (low-level hooks on Windows, an event tap on macOS) and detects selection gestures, then shows the non-activating bar (it must never take focus, or the source app loses its selection). Clicking it calls `bar_pick` → `capture/` → `selection-captured` event → panel. The icon always translates, and the user switches to explain/polish/speak on the card. The `Ctrl+Alt+T` hotkey skips the bar and runs the action recommended by `suggest.rs` right away.
 
 **Capture chain** (`capture/mod.rs`). The accessibility API first (UI Automation or AX, no clipboard), then simulated copy with full clipboard backup and restore, then a short-lived selection cache. Behavior branches on the source app: Electron editors need special copy paths, terminals never auto-show the bar because Ctrl+C would interrupt the running program. Synthetic keys carry `VELA_TAG` so Vela's own hooks ignore them, except the Electron path, which is deliberately untagged. Read `docs/design-problems-and-solutions.md` before changing timing or copy methods; it records what was tried and failed.
 
@@ -57,5 +57,5 @@ Apps are identified by process name on Windows and bundle identifier on macOS; t
 
 - Source text, translations and screenshots stay in memory and are cleared on close. They must not be written to settings or logs; capture logs hold only process name, method, result and timing. (`speech.rs` uses a temporary text file to pass text to PowerShell.)
 - `local_only` mode must force `offline` + `ollama` in every path that sends text to an engine.
-- Selecting text must not touch the clipboard by default (silent prefetch is an opt-in debug setting), and clicking the bar icon must not start an AI request until the user picks an action.
+- Selecting text must not touch the clipboard by default (silent prefetch is an opt-in debug setting), and showing the bar icon must not send anything to an engine; only clicking it or the hotkey does.
 - Colors, radii and themes come from `src/tokens.css`; themes are `system`, `light`, `dark`, `green`, `sepia`.

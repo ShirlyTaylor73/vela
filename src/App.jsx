@@ -174,8 +174,6 @@ function App() {
   const [primary, setPrimary] = createSignal("mt");
   // True while the AI is still generating after the 0.6s race fell back to MT.
   const [aiGenerating, setAiGenerating] = createSignal(false);
-  /** 已取词、等用户点顶部译/释/润/读，避免默认动作浪费请求。 */
-  const [awaitingChoice, setAwaitingChoice] = createSignal(false);
 
   const diffOps = createMemo(() => diffWords(source(), aiText()));
   const edited = {
@@ -225,7 +223,6 @@ function App() {
     setDiffExplanation("");
     setJustReplaced(false);
     setAiGenerating(false);
-    setAwaitingChoice(false);
   }
 
   function saveSettings(changedSetting) {
@@ -381,7 +378,6 @@ function App() {
   function runAction(action) {
     const text = source().trim();
     if (!text) return;
-    setAwaitingChoice(false);
     if (action === "speak") {
       const result = resultToSpeak();
       setMode("speak");
@@ -401,28 +397,6 @@ function App() {
       clearMt();
       translateSide("ai", text);
     }
-  }
-
-  function prepareChoice(text, editableFlag) {
-    mtGeneration += 1;
-    aiGeneration += 1;
-    setSource(text);
-    setFromSelection(true);
-    setEditable(Boolean(editableFlag));
-    setDiffExplanation("");
-    setJustReplaced(false);
-    setError("");
-    setSuggestScreenshot(false);
-    setMeta("");
-    clearMt();
-    clearAi();
-    setMtStatus("idle");
-    setAiStatus("idle");
-    setAiGenerating(false);
-    setMode("translate");
-    setShowSource(true);
-    setShowOptions(false);
-    setAwaitingChoice(true);
   }
 
   function swapResults() {
@@ -645,15 +619,11 @@ function App() {
       const action = String(event.payload?.action ?? "translate");
       // 手动方向只对这一次选择有效；新选择回到「自动」。
       setDirection("auto");
-      if (action === "choose" || action === "pick" || action === "none") {
-        prepareChoice(text, event.payload?.editable);
-        return;
-      }
-      setAwaitingChoice(false);
       setSource(text);
       setFromSelection(true);
       setEditable(Boolean(event.payload?.editable));
       setDiffExplanation("");
+      setSuggestScreenshot(false);
       runAction(action || "translate");
     }).then((unsub) => unsubs.push(unsub));
 
@@ -834,17 +804,13 @@ function App() {
         <div class="head-left" title="语言方向">
           {headLabel()}
         </div>
-        <div class="mode-tabs" classList={{ choose: awaitingChoice() }}>
+        <div class="mode-tabs">
           {availableModes().map((m) => (
             <button
               type="button"
               class="mode-tab"
-              classList={{
-                active: !awaitingChoice() && mode() === m.id,
-                choose: awaitingChoice(),
-              }}
+              classList={{ active: mode() === m.id }}
               aria-label={m.label}
-              title={awaitingChoice() ? `执行「${m.label}」` : undefined}
               onClick={() => {
                 if (source().trim()) runAction(m.id);
               }}
@@ -862,10 +828,6 @@ function App() {
           </button>
         </div>
       </header>
-
-      <Show when={awaitingChoice() && source()}>
-        <div class="choose-hint">已取到文字 — 点上方「{availableModes().map((m) => m.label).join(" / ")}」再执行，避免跑错浪费请求</div>
-      </Show>
 
       {/* 错误横幅 */}
       <Show when={actionMsg() || error()}>

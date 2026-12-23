@@ -37,7 +37,7 @@ Get the installer for your platform from [GitHub Releases](https://github.com/Sh
 
 ## 功能
 
-- **取词翻译**：选中文字，旁边出现小图标；点开后选择译 / 释 / 润 / 读。小图标可以在设置里关闭，只用快捷键。
+- **取词翻译**：选中文字，旁边出现小图标；点开直接显示翻译，在卡片顶部可以切换到释 / 润 / 读。小图标可以在设置里关闭，只用快捷键。
 - **四类操作**：翻译、解释（含词性/音标/例句）、润色（三档力度，逐词对比，可问「为什么这样改」）、朗读。
 - **机器翻译**：Google、MyMemory、DeepL、离线（OPUS-MT）。
 - **AI 翻译**：免费公共服务、DeepSeek、OpenAI、Moonshot Kimi、Google Gemini、Ollama（本机）。
@@ -50,7 +50,7 @@ Get the installer for your platform from [GitHub Releases](https://github.com/Sh
 
 ## 使用
 
-- **划词**：选中文字，点旁边的小图标，再选译 / 释 / 润 / 读。
+- **划词**：选中文字，点旁边的小图标就会翻译；要解释、润色或朗读，在卡片顶部切换。
 - **快捷键**：`Ctrl+Alt+T` 取当前选中文字，并执行推荐的操作。
 - **翻译剪贴板**：`Ctrl+Alt+Shift+T` 读取一次剪贴板里的文字并翻译（可在设置里改这个快捷键）。
 - **截图翻译**：`Ctrl+Alt+S`（Windows）。
