@@ -6,6 +6,7 @@
   "permissions": [
     "core:default",
     "allow-get-settings",
+    "allow-platform",
     "allow-save-settings",
     "allow-save-key",
     "allow-delete-key",

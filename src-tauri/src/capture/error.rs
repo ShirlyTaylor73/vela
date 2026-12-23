@@ -28,6 +28,8 @@ pub enum CaptureError {
     ElevatedTarget,
     Timeout,
     InputBlocked,
+    /// macOS: the user has not granted the Accessibility permission.
+    NeedsAccessibility,
     NoSelection,
     Unsupported,
     Other(String),
@@ -44,6 +46,9 @@ impl CaptureError {
             CaptureError::Timeout => "这个软件响应太慢。可以按 {screenshot} 截图翻译，或手动复制后按 {shortcut} 翻译剪贴板内容。".into(),
             CaptureError::InputBlocked => {
                 "无法向这个窗口发送按键。可以按 {screenshot} 截图翻译，或手动复制后按 {shortcut} 翻译剪贴板内容。".into()
+            }
+            CaptureError::NeedsAccessibility => {
+                "Vela 需要「辅助功能」权限才能读取选中的文字。请在系统设置 → 隐私与安全性 → 辅助功能里打开 Vela。".into()
             }
             CaptureError::Unsupported => "这个软件不支持直接取词。可以按 {screenshot} 截图翻译，或手动复制后按 {shortcut} 翻译剪贴板内容。".into(),
             CaptureError::Other(msg) => msg.clone(),

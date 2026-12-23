@@ -19,6 +19,7 @@
     "core:window:allow-start-resize-dragging",
     "allow-translate-text",
     "allow-get-settings",
+    "allow-platform",
     "allow-save-settings",
     "allow-dismiss",
     "allow-speak",

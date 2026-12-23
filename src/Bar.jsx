@@ -1,12 +1,14 @@
 import { createSignal, onCleanup, onMount } from "solid-js";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { platform, watchPlatform } from "./platform";
 import "./tokens.css";
 import "./bar.css";
 
 const TIP_KEY = "vela.bar.tipSeen";
 
 function Bar() {
+  const actions = () => (platform().speech ? "译 / 释 / 润 / 读" : "译 / 释 / 润");
   const [showTip, setShowTip] = createSignal(false);
   const [near, setNear] = createSignal(false);
   let ignoreUntil = 0;
@@ -22,7 +24,7 @@ function Bar() {
   }
 
   onMount(() => {
-    const unsubs = [];
+    const unsubs = [watchPlatform()];
     listen("bar:show", () => {
       ignoreUntil = Date.now() + 180;
       invoke("bar_layout", { mode: "collapsed" });
@@ -52,7 +54,7 @@ function Bar() {
         type="button"
         class="bar-glyph"
         aria-label="打开 Vela，选择功能"
-        title="打开后选择：译 / 释 / 润 / 读"
+        title={`打开后选择：${actions()}`}
         onClick={openPanel}
       >
         <span class="bar-glyph-mark" aria-hidden="true">
@@ -61,7 +63,7 @@ function Bar() {
       </button>
       {showTip() && (
         <div class="bar-tip" role="status">
-          点开后选：译 / 释 / 润 / 读
+          点开后选：{actions()}
         </div>
       )}
     </div>

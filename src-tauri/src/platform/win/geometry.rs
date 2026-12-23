@@ -5,6 +5,8 @@ use windows::Win32::Graphics::Gdi::{
     GetMonitorInfoW, MonitorFromPoint, MONITORINFO, MONITOR_DEFAULTTONEAREST,
 };
 
+pub use crate::platform::plain_window::{to_position, window_size};
+
 pub fn cursor_pos() -> Result<(i32, i32), String> {
     let mut pt = POINT::default();
     unsafe {

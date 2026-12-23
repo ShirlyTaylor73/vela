@@ -2,9 +2,10 @@
 //! the settings window. The bar is created hidden at startup and only shown /
 //! repositioned when a selection is detected.
 
-use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, WebviewWindow};
+use tauri::{AppHandle, Emitter, Manager, WebviewWindow};
 
-pub use crate::platform::bar_window::{apply_no_activate, bar_contains, bar_visible};
+pub use crate::platform::bar_window::apply_no_activate;
+use crate::platform::{bar_window, geometry};
 
 const BAR_LABEL: &str = "bar";
 const PANEL_LABEL: &str = "panel";
@@ -39,8 +40,8 @@ pub fn show_bar(app: &AppHandle, x: i32, y: i32, suggested: String) {
         let _ = window.set_size(tauri::LogicalSize::new(ICON_W as f64, ICON_H as f64));
         // 离光标再远一点，避免落在右下角一两像素处。
         let (px, py) = crate::selection::clamp_near_cursor(x + 12, y + 8, ICON_W, ICON_H);
-        let _ = window.set_position(PhysicalPosition::new(px, py));
-        let _ = window.show();
+        let _ = window.set_position(geometry::to_position(px, py));
+        bar_window::show_bar(&window);
         let _ = app.emit(
             "bar:show",
             serde_json::json!({ "suggested": suggested, "collapsed": true }),
@@ -75,7 +76,7 @@ pub fn hide_bar(app: &AppHandle) {
     let _ = tauri::async_runtime::spawn(async move {
         let _ = app.emit("bar:hide", ());
         if let Some(window) = bar(&app) {
-            let _ = window.hide();
+            bar_window::hide_bar(&window);
             let _ = window.set_size(tauri::LogicalSize::new(ICON_W as f64, ICON_H as f64));
         }
     });

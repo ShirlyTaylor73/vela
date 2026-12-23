@@ -2,6 +2,7 @@ import { createSignal, onCleanup, onMount, Show, For } from "solid-js";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { check } from "@tauri-apps/plugin-updater";
+import { IS_MAC, platform, refreshPlatform, watchPlatform } from "./platform";
 import "./tokens.css";
 import "./settings.css";
 
@@ -31,17 +32,18 @@ function provider(id) {
   return AI_PROVIDERS.find((p) => p.id === id);
 }
 
-// 把后端存的小写快捷键转成 "Ctrl+Alt+Shift+T" 显示格式。
+// 把后端存的小写快捷键转成 "Ctrl+Alt+Shift+T" 显示格式（macOS 用键帽上的名字）。
+// 两种写法后端都能解析，所以可以直接作为输入框的值。
 function displayShortcut(raw) {
   const parts = (raw || "").split("+").filter(Boolean);
   if (parts.length === 0) return "";
   return parts
     .map((p) => {
       const t = p.trim().toLowerCase();
-      if (t === "ctrl" || t === "control") return "Ctrl";
-      if (t === "alt") return "Alt";
+      if (t === "ctrl" || t === "control") return IS_MAC ? "Control" : "Ctrl";
+      if (t === "alt" || t === "option") return IS_MAC ? "Option" : "Alt";
       if (t === "shift") return "Shift";
-      if (t === "super" || t === "win" || t === "meta") return "Win";
+      if (["super", "win", "meta", "cmd", "command"].includes(t)) return IS_MAC ? "Command" : "Win";
       return t.toUpperCase();
     })
     .join("+");
@@ -49,8 +51,8 @@ function displayShortcut(raw) {
 
 function Settings() {
   const [native, setNative] = createSignal("zh");
-  const [clipboardShortcut, setClipboardShortcut] = createSignal("Ctrl+Alt+Shift+T");
-  const [screenshotShortcut, setScreenshotShortcut] = createSignal("Ctrl+Alt+S");
+  const [clipboardShortcut, setClipboardShortcut] = createSignal(displayShortcut("ctrl+alt+shift+t"));
+  const [screenshotShortcut, setScreenshotShortcut] = createSignal(displayShortcut("ctrl+alt+s"));
   const [theme, setTheme] = createSignal("system");
   const [mtSource, setMtSource] = createSignal("google");
   const [aiSource, setAiSource] = createSignal("free");
@@ -58,6 +60,7 @@ function Settings() {
   const [displayMode, setDisplayMode] = createSignal("compare");
   const [allowPartialClipboard, setAllowPartialClipboard] = createSignal(false);
   const [localOnly, setLocalOnly] = createSignal(false);
+  const [autoShowIcon, setAutoShowIcon] = createSignal(true);
   const [autostart, setAutostart] = createSignal(false);
   const [keys, setKeys] = createSignal({});
   const [drafts, setDrafts] = createSignal({});
@@ -150,6 +153,7 @@ function Settings() {
         native: native(),
         clipboardShortcut: clipboardShortcut().toLowerCase().replace(/\s+/g, ""),
         screenshotShortcut: screenshotShortcut().toLowerCase().replace(/\s+/g, ""),
+        autoShowIcon: autoShowIcon(),
         ...partial,
       },
     })
@@ -188,6 +192,7 @@ function Settings() {
         setNative(s.native || "zh");
         setClipboardShortcut(displayShortcut(s.clipboardShortcut || "ctrl+alt+shift+t"));
         setScreenshotShortcut(displayShortcut(s.screenshotShortcut || "ctrl+alt+s"));
+        setAutoShowIcon(s.autoShowIcon !== false);
         setKeys({
           deepseek: s.hasDeepseekKey,
           deepl: s.hasDeeplKey,
@@ -200,6 +205,7 @@ function Settings() {
       })
       .catch(() => {});
 
+    const unwatchPlatform = watchPlatform();
     const onKey = (e) => {
       if (e.key === "Escape") invoke("settings_close");
     };
@@ -210,6 +216,7 @@ function Settings() {
     const unsubAutostart = listen("autostart-changed", (e) => setAutostart(Boolean(e.payload)));
 
     onCleanup(() => {
+      unwatchPlatform();
       window.removeEventListener("keydown", onKey);
       window.clearTimeout(toastTimer);
       unsubAutostart.then((u) => u());
@@ -412,34 +419,66 @@ function Settings() {
             }}
           />
         </label>
-        <label class="row">
-          <span>翻译剪贴板快捷键</span>
-          <input
-            type="text"
-            class="shortcut-input"
-            autocomplete="off"
-            spellcheck={false}
-            placeholder="Ctrl+Alt+Shift+T"
-            value={clipboardShortcut()}
-            onInput={(e) => setClipboardShortcut(e.currentTarget.value)}
-            onBlur={() => save({ clipboardShortcut: clipboardShortcut().toLowerCase().replace(/\s+/g, "") })}
-          />
-        </label>
-        <label class="row">
-          <span>截图翻译快捷键</span>
-          <input
-            type="text"
-            class="shortcut-input"
-            autocomplete="off"
-            spellcheck={false}
-            placeholder="Ctrl+Alt+S"
-            value={screenshotShortcut()}
-            onInput={(e) => setScreenshotShortcut(e.currentTarget.value)}
-            onBlur={() => save({ screenshotShortcut: screenshotShortcut().toLowerCase().replace(/\s+/g, "") })}
-          />
-        </label>
-        <p class="note">复制文字后按这个快捷键，直接翻译剪贴板里的内容。取词不到时也可用这种方式。</p>
-        <p class="note">按截图翻译快捷键框选屏幕区域，识别文字后翻译并盖回原位。</p>
+        <Show when={platform().needsAccessibility}>
+          <div class="row">
+            <span>辅助功能权限</span>
+            <span class="key-actions">
+              <button type="button" class="primary-btn" onClick={() => invoke("request_accessibility")}>打开系统设置</button>
+              <button type="button" class="link-btn" onClick={refreshPlatform}>重新检查</button>
+            </span>
+          </div>
+          <p class="note warn">划词翻译和替换原文需要这个权限。更新后如果失效，请在列表里移除旧的 Vela 再重新添加。</p>
+        </Show>
+        <Show when={platform().selection}>
+          <label class="row">
+            <span>选中文字后显示小图标</span>
+            <input
+              type="checkbox"
+              class="switch"
+              checked={autoShowIcon()}
+              onChange={(e) => { setAutoShowIcon(e.currentTarget.checked); save({ autoShowIcon: e.currentTarget.checked }); }}
+            />
+          </label>
+          <p class="note">关闭后只用快捷键 {displayShortcut("ctrl+alt+t")} 翻译选中的文字。</p>
+        </Show>
+        <Show when={!platform().selection}>
+          <p class="note">当前系统暂不支持划词、替换原文、截图和朗读，可以输入文字或翻译剪贴板内容。</p>
+        </Show>
+        <Show
+          when={platform().globalShortcut}
+          fallback={<p class="note">Wayland 会话不支持全局快捷键，请从托盘菜单打开 Vela。</p>}
+        >
+          <label class="row">
+            <span>翻译剪贴板快捷键</span>
+            <input
+              type="text"
+              class="shortcut-input"
+              autocomplete="off"
+              spellcheck={false}
+              placeholder={displayShortcut("ctrl+alt+shift+t")}
+              value={clipboardShortcut()}
+              onInput={(e) => setClipboardShortcut(e.currentTarget.value)}
+              onBlur={() => save({ clipboardShortcut: clipboardShortcut().toLowerCase().replace(/\s+/g, "") })}
+            />
+          </label>
+          <p class="note">复制文字后按这个快捷键，直接翻译剪贴板里的内容。取词不到时也可用这种方式。</p>
+          <Show when={platform().screenshot}>
+            <label class="row">
+              <span>截图翻译快捷键</span>
+              <input
+                type="text"
+                class="shortcut-input"
+                autocomplete="off"
+                spellcheck={false}
+                placeholder={displayShortcut("ctrl+alt+s")}
+                value={screenshotShortcut()}
+                onInput={(e) => setScreenshotShortcut(e.currentTarget.value)}
+                onBlur={() => save({ screenshotShortcut: screenshotShortcut().toLowerCase().replace(/\s+/g, "") })}
+              />
+            </label>
+            <p class="note">按截图翻译快捷键框选屏幕区域，识别文字后翻译并盖回原位。</p>
+          </Show>
+        </Show>
         <div class="row update-row">
           <span>软件更新</span>
           <button type="button" class="secondary-btn" disabled={updateChecking() || updateInstalling()} onClick={checkForUpdates}>

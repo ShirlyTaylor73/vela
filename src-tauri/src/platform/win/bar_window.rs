@@ -2,6 +2,7 @@
 
 use std::sync::atomic::{AtomicIsize, Ordering};
 
+pub use crate::platform::plain_window::{hide_bar, show_bar};
 use tauri::WebviewWindow;
 use windows::Win32::Foundation::RECT;
 use windows::Win32::UI::WindowsAndMessaging::{

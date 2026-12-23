@@ -2,6 +2,7 @@ import { createMemo, createSignal, onCleanup, onMount, Show } from "solid-js";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
+import { IS_MAC, platform, refreshPlatform, watchPlatform } from "./platform";
 import "./tokens.css";
 import "./App.css";
 
@@ -71,6 +72,8 @@ const MODES = [
   { id: "polish", label: "润" },
   { id: "speak", label: "读" },
 ];
+
+const availableModes = () => MODES.filter((m) => m.id !== "speak" || platform().speech);
 
 /** 润色预设（少量）；其余用自定义要求。 */
 const POLISH_PRESETS = [
@@ -601,7 +604,7 @@ function App() {
   }
 
   onMount(() => {
-    const unsubs = [];
+    const unsubs = [watchPlatform()];
 
     invoke("get_settings")
       .then((settings) => {
@@ -678,6 +681,13 @@ function App() {
       setMtStatus("idle");
       setAiStatus("idle");
       const p = event.payload;
+      // 缺权限时由授权引导卡说明，不再重复报错。
+      if (p?.needsAccessibility) {
+        setError("");
+        setSuggestScreenshot(false);
+        refreshPlatform();
+        return;
+      }
       setError(typeof p?.message === "string" ? p.message : "取词失败");
       setSuggestScreenshot(Boolean(p?.suggestScreenshot));
     }).then((unsub) => unsubs.push(unsub));
@@ -702,7 +712,7 @@ function App() {
     }).then((unsub) => unsubs.push(unsub));
 
     listen("hotkey-error", (event) => {
-      setActionMsg(typeof event.payload === "string" ? event.payload : "快捷键 Ctrl+Alt+T 已被占用。");
+      setActionMsg(typeof event.payload === "string" ? event.payload : "快捷键已被占用。");
     }).then((unsub) => unsubs.push(unsub));
 
     const onKey = (event) => {
@@ -825,7 +835,7 @@ function App() {
           {headLabel()}
         </div>
         <div class="mode-tabs" classList={{ choose: awaitingChoice() }}>
-          {MODES.map((m) => (
+          {availableModes().map((m) => (
             <button
               type="button"
               class="mode-tab"
@@ -854,7 +864,7 @@ function App() {
       </header>
 
       <Show when={awaitingChoice() && source()}>
-        <div class="choose-hint">已取到文字 — 点上方「译 / 释 / 润 / 读」再执行，避免跑错浪费请求</div>
+        <div class="choose-hint">已取到文字 — 点上方「{availableModes().map((m) => m.label).join(" / ")}」再执行，避免跑错浪费请求</div>
       </Show>
 
       {/* 错误横幅 */}
@@ -870,6 +880,19 @@ function App() {
               截图翻译
             </button>
           </Show>
+        </div>
+      </Show>
+
+      {/* macOS：划词和替换需要「辅助功能」权限 */}
+      <Show when={platform().needsAccessibility && !source()}>
+        <div class="permission">
+          <p class="permission-title">还差一步：允许 Vela 读取选中的文字</p>
+          <p>在「辅助功能」列表里打开 Vela，划词翻译和替换原文就能使用。现在也可以直接输入文字翻译。</p>
+          <p class="permission-hint">如果列表里的 Vela 已经打开却仍显示这条提示（更新后可能出现），请先用「−」移除它，再点下面的按钮。</p>
+          <div class="permission-actions">
+            <button type="button" class="act" onClick={() => invoke("request_accessibility")}>打开系统设置</button>
+            <button type="button" class="act" onClick={refreshPlatform}>重新检查</button>
+          </div>
         </div>
       </Show>
 
@@ -898,19 +921,21 @@ function App() {
             {source()}
           </span>
           <span class="source-expand">{showSource() ? "▾" : "▸"}</span>
-          <button
-            type="button"
-            class="mini-speak"
-            classList={{ active: speaking() }}
-            onClick={(e) => {
-              e.stopPropagation();
-              speakSource();
-            }}
-            aria-label={speaking() ? "停止朗读" : "朗读原文"}
-            title={speaking() ? "停止朗读" : "朗读原文"}
-          >
-            {speaking() ? "⏹" : "🔊"}
-          </button>
+          <Show when={platform().speech}>
+            <button
+              type="button"
+              class="mini-speak"
+              classList={{ active: speaking() }}
+              onClick={(e) => {
+                e.stopPropagation();
+                speakSource();
+              }}
+              aria-label={speaking() ? "停止朗读" : "朗读原文"}
+              title={speaking() ? "停止朗读" : "朗读原文"}
+            >
+              {speaking() ? "⏹" : "🔊"}
+            </button>
+          </Show>
         </div>
       </Show>
 
@@ -1040,7 +1065,7 @@ function App() {
                 }}
               />
               <div class="polish-req-foot">
-                <span class="polish-hint">Ctrl+Enter 按当前要求重新生成</span>
+                <span class="polish-hint">{IS_MAC ? "⌘+Enter" : "Ctrl+Enter"} 按当前要求重新生成</span>
                 <button type="button" class="act polish-run" onClick={runPolishAgain}>
                   按要求改写
                 </button>

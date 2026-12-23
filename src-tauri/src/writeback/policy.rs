@@ -1,5 +1,6 @@
-//! Per-application writeback rules, keyed by process name. The built-in table
-//! is a starting point; users can override it later through settings.
+//! Per-application writeback rules, keyed by process name (Windows) or
+//! bundle identifier (macOS). The built-in table is a starting point; users
+//! can override it later through settings.
 
 use crate::platform::input::{Key, KEY_V, PRIMARY};
 
@@ -42,17 +43,19 @@ pub fn for_exe(exe: &str) -> Policy {
     let exe = exe.to_ascii_lowercase();
     let mut p = Policy::default();
     match exe.as_str() {
-        "wechat.exe" | "weixin.exe" | "qq.exe" | "dingtalk.exe" => {
+        "wechat.exe" | "weixin.exe" | "qq.exe" | "dingtalk.exe" | "com.tencent.xinwechat"
+        | "com.tencent.qq" | "com.alibaba.dingtalkmac" => {
             p.select_all = true;
             p.newline = Newline::JoinWithSpace;
             p.style = "colloquial";
         }
-        "slack.exe" => {
+        "slack.exe" | "com.tinyspeck.slackmacgap" => {
             p.select_all = true;
             p.newline = Newline::ShiftEnter;
             p.style = "colloquial";
         }
-        "outlook.exe" | "winword.exe" | "wps.exe" => {
+        "outlook.exe" | "winword.exe" | "wps.exe" | "com.microsoft.outlook"
+        | "com.microsoft.word" | "com.kingsoft.wpsoffice.mac" => {
             p.select_all = false;
             p.style = "formal";
         }
@@ -64,7 +67,7 @@ pub fn for_exe(exe: &str) -> Policy {
             p.paste_key = KEY_V;
             p.select_all = false;
         }
-        "mstsc.exe" => {
+        "mstsc.exe" | "com.microsoft.rdc.macos" => {
             p.restore_ms = 1200;
             p.mode = WriteMode::Type;
         }

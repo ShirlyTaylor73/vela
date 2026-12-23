@@ -1,4 +1,5 @@
-//! Local engine choice. API keys live in Windows Credential Manager, never in this JSON file.
+//! Local engine choice. API keys live in the platform's encrypted store (see
+//! `platform::secrets`), never in this JSON file.
 //! Translation text is never stored.
 
 use std::fs;
@@ -57,6 +58,13 @@ pub struct Settings {
     pub clipboard_shortcut: String,
     #[serde(default = "default_screenshot_shortcut")]
     pub screenshot_shortcut: String,
+    /// Show the floating icon after a selection. Off means hotkeys only.
+    #[serde(default = "default_auto_show_icon")]
+    pub auto_show_icon: bool,
+}
+
+fn default_auto_show_icon() -> bool {
+    true
 }
 
 fn default_mt() -> String {
@@ -126,6 +134,7 @@ impl Default for Settings {
             native: default_native(),
             clipboard_shortcut: default_clipboard_shortcut(),
             screenshot_shortcut: default_screenshot_shortcut(),
+            auto_show_icon: default_auto_show_icon(),
         }
     }
 }
@@ -200,7 +209,7 @@ pub fn load(dir: &Path) -> Settings {
     overlay_secret(dir, &mut settings.openai_key, "openai");
     overlay_secret(dir, &mut settings.moonshot_key, "moonshot");
     overlay_secret(dir, &mut settings.gemini_key, "gemini");
-    // The "has key" flags reflect DPAPI state, recomputed on every load.
+    // The "has key" flags reflect the key store, recomputed on every load.
     settings.has_deepl_key = !settings.deepl_key.is_empty();
     settings.has_deepseek_key = !settings.deepseek_key.is_empty();
     settings.has_openai_key = !settings.openai_key.is_empty();
@@ -216,7 +225,7 @@ pub fn load(dir: &Path) -> Settings {
 /// cleared only through `save_key`, so switching style/source can not wipe them.
 pub fn save(dir: &Path, settings: &Settings) -> Result<(), String> {
     let mut clean = settings.clone().normalize();
-    // Preserve the key-present flags from the last load (they reflect DPAPI,
+    // Preserve the key-present flags from the last load (they reflect the key store,
     // not the values this caller happened to send).
     let existing = load(dir);
     clean.has_deepl_key = existing.has_deepl_key;
@@ -227,13 +236,13 @@ pub fn save(dir: &Path, settings: &Settings) -> Result<(), String> {
     write_file(dir, &clean)
 }
 
-/// Persist one API key with DPAPI. Called only when the user actually enters a key.
+/// Persist one API key in the platform's encrypted store. Called only when the user actually enters a key.
 pub fn save_key(dir: &Path, name: &str, key: &str) -> Result<(), String> {
     secrets::store(dir, name, key)
 }
 
-/// Remove a stored API key (both the DPAPI file and any migrated credential).
-pub fn delete_key(dir: &Path, name: &str) {
+/// Remove a stored API key.
+pub fn delete_key(dir: &Path, name: &str) -> Result<(), String> {
     secrets::discard(dir, name)
 }
 

@@ -38,6 +38,12 @@ pub fn source_exe() -> String {
     SOURCE_EXE.lock().map(|s| s.clone()).unwrap_or_default()
 }
 
+/// Whether the source's focused element accepts text; unknown here, so callers
+/// go by the process name.
+pub fn source_editable() -> Option<bool> {
+    None
+}
+
 pub fn source() -> Option<HWND> {
     let raw = SOURCE_HWND.load(Ordering::Relaxed);
     if raw == 0 {
