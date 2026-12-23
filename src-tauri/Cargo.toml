@@ -17,6 +17,8 @@ custom-protocol = ["tauri/custom-protocol"]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
+# `macos-private-api` is for transparent windows on macOS and does nothing
+# elsewhere. It must match `macOSPrivateApi` in tauri.conf.json.
 tauri = { version = "2", features = ["macos-private-api", "tray-icon"] }
 tauri-plugin-global-shortcut = "2"
 tauri-plugin-single-instance = "2"
@@ -59,9 +61,6 @@ windows = { version = "0.61", features = [
 ] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
-# Transparent windows on macOS need the private API feature; it must match
-# `macOSPrivateApi` in tauri.macos.conf.json.
-tauri = { version = "2", features = ["macos-private-api"] }
 tauri-nspanel = "2.1"
 objc2 = "0.6"
 objc2-app-kit = "0.3"
