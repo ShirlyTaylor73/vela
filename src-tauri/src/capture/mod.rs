@@ -7,7 +7,10 @@ pub(crate) mod selection_cache;
 
 pub(crate) use crate::platform::{clipboard, context, input};
 
-pub use prefetch_debug::{PrefetchDebug, PrefetchEvent, PrefetchPhase};
+pub use prefetch_debug::{PrefetchDebug, PrefetchEvent};
+// Only pickers use it, and Linux has none yet.
+#[cfg(not(target_os = "linux"))]
+pub use prefetch_debug::PrefetchPhase;
 
 pub use error::{sanitize, CaptureError, Outcome, Via};
 
