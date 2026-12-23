@@ -16,7 +16,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
-use super::context;
+use super::context::focus_pair;
 use super::log;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -114,10 +114,7 @@ fn load() -> PrefetchDebug {
 }
 
 fn config_path() -> PathBuf {
-    let base = std::env::var("APPDATA").unwrap_or_else(|_| ".".into());
-    PathBuf::from(base)
-        .join("com.vela.desktop")
-        .join("prefetch-debug.json")
+    crate::platform::paths::app_data_dir().join("prefetch-debug.json")
 }
 
 fn apply_env(cfg: &mut PrefetchDebug) {
@@ -153,32 +150,6 @@ pub fn now_ms() -> u64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
         .unwrap_or(0)
-}
-
-/// Foreground + focus window process names (never titles / text).
-pub fn focus_pair() -> (String, String) {
-    use windows::Win32::UI::WindowsAndMessaging::{
-        GetForegroundWindow, GetGUIThreadInfo, GetWindowThreadProcessId, GUITHREADINFO,
-    };
-    unsafe {
-        let fg = GetForegroundWindow();
-        let mut fg_pid = 0u32;
-        GetWindowThreadProcessId(fg, Some(&mut fg_pid));
-        let fg_exe = context::process_name(fg_pid);
-
-        let mut info = GUITHREADINFO {
-            cbSize: std::mem::size_of::<GUITHREADINFO>() as u32,
-            ..Default::default()
-        };
-        let focus_exe = if GetGUIThreadInfo(0, &mut info).is_ok() && !info.hwndFocus.0.is_null() {
-            let mut pid = 0u32;
-            GetWindowThreadProcessId(info.hwndFocus, Some(&mut pid));
-            context::process_name(pid)
-        } else {
-            String::new()
-        };
-        (fg_exe, focus_exe)
-    }
 }
 
 #[derive(Debug, Clone)]

@@ -6,7 +6,7 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-use crate::secrets;
+use crate::platform::secrets;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -97,19 +97,7 @@ fn default_screenshot_shortcut() -> String {
 
 /// 母语默认值：取系统界面语言，取不到（非 zh/en/ja）就回退中文。
 fn default_native() -> String {
-    #[cfg(windows)]
-    {
-        let langid = unsafe { windows::Win32::Globalization::GetUserDefaultUILanguage() };
-        match langid & 0x3FF {
-            0x09 => return "en".into(),
-            0x11 => return "ja".into(),
-            _ => return "zh".into(),
-        }
-    }
-    #[cfg(not(windows))]
-    {
-        "zh".into()
-    }
+    crate::platform::locale::ui_language().into()
 }
 
 impl Default for Settings {

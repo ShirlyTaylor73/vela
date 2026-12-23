@@ -24,7 +24,7 @@ pub fn remember() {
         SOURCE_HWND.store(hwnd.0 as isize, Ordering::Relaxed);
         SOURCE_PID.store(pid, Ordering::Relaxed);
     }
-    let exe = crate::capture::context::process_name(SOURCE_PID.load(Ordering::Relaxed));
+    let exe = super::context::process_name(SOURCE_PID.load(Ordering::Relaxed));
     if let Ok(mut slot) = SOURCE_EXE.lock() {
         *slot = exe;
     }

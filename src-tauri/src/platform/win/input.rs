@@ -11,6 +11,13 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     VK_CONTROL, VK_INSERT, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT,
 };
 
+/// Key type and the few keys that shared code sends.
+pub type Key = VIRTUAL_KEY;
+pub const PRIMARY: Key = VK_CONTROL;
+pub const KEY_A: Key = VIRTUAL_KEY(0x41);
+pub const KEY_V: Key = VIRTUAL_KEY(0x56);
+pub const KEY_Z: Key = VIRTUAL_KEY(0x5A);
+
 /// Tag written into `dwExtraInfo` of every synthetic key event.
 pub const VELA_TAG: usize = 0x5645_4C41;
 

@@ -126,3 +126,29 @@ fn _elevation_type_guard() {
     let _: fn() -> windows::Win32::Security::TOKEN_INFORMATION_CLASS = || TokenElevation;
     let _: PROCESS_NAME_FORMAT = PROCESS_NAME_WIN32;
 }
+
+/// Foreground + focus window process names (never titles / text).
+pub fn focus_pair() -> (String, String) {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetForegroundWindow, GetGUIThreadInfo, GetWindowThreadProcessId, GUITHREADINFO,
+    };
+    unsafe {
+        let fg = GetForegroundWindow();
+        let mut fg_pid = 0u32;
+        GetWindowThreadProcessId(fg, Some(&mut fg_pid));
+        let fg_exe = process_name(fg_pid);
+
+        let mut info = GUITHREADINFO {
+            cbSize: std::mem::size_of::<GUITHREADINFO>() as u32,
+            ..Default::default()
+        };
+        let focus_exe = if GetGUIThreadInfo(0, &mut info).is_ok() && !info.hwndFocus.0.is_null() {
+            let mut pid = 0u32;
+            GetWindowThreadProcessId(info.hwndFocus, Some(&mut pid));
+            process_name(pid)
+        } else {
+            String::new()
+        };
+        (fg_exe, focus_exe)
+    }
+}

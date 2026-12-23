@@ -4,9 +4,10 @@
 pub mod paste;
 pub mod policy;
 pub mod protect;
-pub mod target;
 pub mod typeout;
 pub mod undo;
+
+pub use crate::platform::target;
 
 /// Write a ready text back into the remembered source window.
 /// Used by the action bar's "替换回去" button.

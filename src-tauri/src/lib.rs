@@ -1,15 +1,12 @@
 mod capture;
-mod dpapi;
 mod ocr;
 mod offline;
 mod paragraph;
-mod picker;
+mod platform;
 mod screenshot;
 mod screenshot_flow;
-mod secrets;
 mod selection;
 mod settings;
-mod speech;
 mod suggest;
 mod translate;
 mod windows;
@@ -20,6 +17,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{LazyLock, Mutex, OnceLock};
 
 use crate::ocr::Recognizer;
+use crate::platform::{picker, speech};
 use serde::Serialize;
 use tauri::{
     menu::{CheckMenuItem, Menu, MenuItem},
@@ -504,7 +502,7 @@ async fn overlay_select(
     }
 
     let (recognized, pixels) = tauri::async_runtime::spawn_blocking(move || {
-        let engine = ocr::WindowsOcr;
+        let engine = ocr::Engine;
         let result = engine.recognize(&pixels, w, h);
         (result, pixels)
     })
@@ -1201,8 +1199,7 @@ pub(crate) fn on_hotkey(app: &tauri::AppHandle) {
                     let exe = writeback::target::source_exe();
                     let pol = writeback::policy::for_exe(&exe);
                     if pol.select_all {
-                        use ::windows::Win32::UI::Input::KeyboardAndMouse::{VK_CONTROL, VIRTUAL_KEY};
-                        capture::input::send_chord(&[VK_CONTROL], VIRTUAL_KEY(0x41));
+                        capture::input::send_chord(&[platform::input::PRIMARY], platform::input::KEY_A);
                         capture::capture()
                     } else {
                         Err("没有取到选中文字。请先选中要处理的文字。".into())

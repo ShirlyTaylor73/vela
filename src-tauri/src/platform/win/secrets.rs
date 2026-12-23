@@ -12,7 +12,7 @@ use windows::Win32::Security::Credentials::{
     CredDeleteW, CredFree, CredReadW, CRED_TYPE_GENERIC,
 };
 
-use crate::dpapi;
+use super::dpapi;
 
 pub fn load(dir: &Path, name: &str) -> String {
     if let Some(text) = read_file(dir, name) {

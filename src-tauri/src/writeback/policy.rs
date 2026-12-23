@@ -1,6 +1,8 @@
 //! Per-application writeback rules, keyed by process name. The built-in table
 //! is a starting point; users can override it later through settings.
 
+use crate::platform::input::{Key, KEY_V, PRIMARY};
+
 pub enum Newline {
     AsIs,
     ShiftEnter,
@@ -13,8 +15,8 @@ pub enum WriteMode {
 }
 
 pub struct Policy {
-    pub paste_chord: Vec<windows::Win32::UI::Input::KeyboardAndMouse::VIRTUAL_KEY>,
-    pub paste_key: windows::Win32::UI::Input::KeyboardAndMouse::VIRTUAL_KEY,
+    pub paste_chord: Vec<Key>,
+    pub paste_key: Key,
     pub restore_ms: u64,
     pub select_all: bool,
     pub newline: Newline,
@@ -24,10 +26,9 @@ pub struct Policy {
 
 impl Default for Policy {
     fn default() -> Self {
-        use windows::Win32::UI::Input::KeyboardAndMouse::{VK_CONTROL, VIRTUAL_KEY};
         Policy {
-            paste_chord: vec![VK_CONTROL],
-            paste_key: VIRTUAL_KEY(0x56),
+            paste_chord: vec![PRIMARY],
+            paste_key: KEY_V,
             restore_ms: 300,
             select_all: false,
             newline: Newline::AsIs,
@@ -38,7 +39,6 @@ impl Default for Policy {
 }
 
 pub fn for_exe(exe: &str) -> Policy {
-    use windows::Win32::UI::Input::KeyboardAndMouse::{VK_CONTROL, VIRTUAL_KEY};
     let exe = exe.to_ascii_lowercase();
     let mut p = Policy::default();
     match exe.as_str() {
@@ -60,8 +60,8 @@ pub fn for_exe(exe: &str) -> Policy {
             p.select_all = false;
         }
         "windowsterminal.exe" | "cmd.exe" | "powershell.exe" | "pwsh.exe" => {
-            p.paste_chord = vec![VK_CONTROL];
-            p.paste_key = VIRTUAL_KEY(0x56);
+            p.paste_chord = vec![PRIMARY];
+            p.paste_key = KEY_V;
             p.select_all = false;
         }
         "mstsc.exe" => {

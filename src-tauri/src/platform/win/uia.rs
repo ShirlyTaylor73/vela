@@ -16,8 +16,8 @@ use windows::Win32::UI::Accessibility::{
 };
 use windows::Win32::UI::WindowsAndMessaging::GetCursorPos;
 
-use super::error::{CaptureError, Outcome, Via};
-use super::log;
+use crate::capture::error::{self, CaptureError, Outcome, Via};
+use crate::capture::log;
 
 pub fn uia_selection() -> Outcome {
     let (tx, rx) = mpsc::channel();
@@ -168,7 +168,7 @@ fn try_element(element: &IUIAutomationElement) -> Option<Outcome> {
         Err(_) => return None,
     };
     let raw = bstr.to_string();
-    match super::error::sanitize(&raw) {
+    match error::sanitize(&raw) {
         Some(text) => Some(Outcome::Text {
             text,
             via: Via::Uia,

@@ -1,19 +1,17 @@
 //! Capture chain: try UI Automation first (no clipboard), then simulated copy.
 
-pub(crate) mod clipboard;
-pub(crate) mod context;
-mod copykey;
-mod error;
-pub(crate) mod input;
-mod log;
+pub(crate) mod error;
+pub(crate) mod log;
 pub(crate) mod prefetch_debug;
 pub(crate) mod selection_cache;
-pub(crate) mod uia;
+
+pub(crate) use crate::platform::{clipboard, context, input};
 
 pub use prefetch_debug::{PrefetchDebug, PrefetchEvent, PrefetchPhase};
 
 pub use error::{sanitize, CaptureError, Outcome, Via};
 
+use crate::platform::{copykey, uia};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::time::Instant;
@@ -252,7 +250,7 @@ pub fn log_focus_stage(stage: &str, exe: &str) {
     if !prefetch_debug::config().log {
         return;
     }
-    let (fg, focus) = prefetch_debug::focus_pair();
+    let (fg, focus) = context::focus_pair();
     log::log_diag(&format!(
         "focus stage={stage} exe={exe} fg={fg} focus={focus}"
     ));
