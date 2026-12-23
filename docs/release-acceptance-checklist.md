@@ -1,14 +1,14 @@
-# Vela Windows 发布验收清单
+# Vela 发布验收清单
 
-用于发布前回归。自动检查和必须在真实 Windows 桌面验证的项目分开记录；服务端故障、权限、剪贴板和 WebView 多窗口行为不能只靠单元测试判定。
+用于发布前回归。自动检查和必须在真实桌面验证的项目分开记录；服务端故障、权限、剪贴板和 WebView 多窗口行为不能只靠单元测试判定。
 
 ## 1. 自动化检查
 
 - [ ] `npm run build`：前端构建成功。
 - [ ] `cargo test --manifest-path src-tauri/Cargo.toml`：Rust 单元测试全部通过。
 - [ ] `cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets`：记录警告数量；新增不安全代码、错误或未使用代码须清零或说明。
-- [ ] `npm run tauri build`：生成 Windows x64 NSIS 安装包；若启用更新器，同时生成签名更新产物。
-- [ ] 发布版本在 `package.json`、`src-tauri/Cargo.toml`、`src-tauri/tauri.conf.json`、Release 标签和更新清单中一致。
+- [ ] CI 在 Windows、macOS、Linux 上全部通过，并产出 NSIS、DMG、deb 和 AppImage。
+- [ ] 发布版本在 `package.json`、`package-lock.json`、`src-tauri/Cargo.toml`、`src-tauri/Cargo.lock`、`src-tauri/tauri.conf.json`、Release 标签和更新清单中一致。
 - [ ] 对源码与安装包做隐私扫描：不包含 updater 私钥、API Key、测试文本或调试密钥。
 
 ## 2. 安装、设置与多窗口状态（真实 Windows 手动）
@@ -60,5 +60,26 @@
 - [ ] 签名有效的更新可安装并重启；签名篡改/不匹配必须拒绝安装。
 - [ ] 更新后用户设置、Key 和离线模型保留；旧版本无法被误判为更新或降级。
 - [ ] 验证公开更新检查不附带翻译文本、API Key 或用户标识；只产生访问 Release 清单/产物所需的连接元数据。
+
+## 8. macOS（真实 Mac 手动）
+
+- [ ] 从 DMG 安装并放行后能启动，不显示 Dock 图标；未授权时显示引导卡，手动输入和翻译剪贴板可用。
+- [ ] 打开「辅助功能」授权后不重启即可划词；关掉授权后引导卡重新出现。
+- [ ] 在 Safari、Chrome、Cursor / VS Code、微信、备忘录、预览（PDF）中，小图标和 ⌃⌥T 都能取到正确的文字；全屏应用上也能显示。
+- [ ] 小图标出现和点击时原应用不失去选区；打字、滚轮、点别处会收起；拖动窗口或在 Finder 里拖选文件不出现。
+- [ ] 取词前后剪贴板内容一致，分别用文本、图片、文件和富文本验证。
+- [ ] 密码框不取词；终端里不出现小图标。
+- [ ] 替换写回到正确的应用，还原可撤销；来源应用退出后不输入任何内容，并提示可以复制。
+- [ ] 结果卡可以拖动、缩放、输入中文；⌘C / ⌘V 可用；Esc 关闭。
+- [ ] 多显示器和不同缩放比例下，小图标和结果卡位置正确。
+- [ ] Key 保存、重启后读取、删除均正常；`settings.json` 与日志中没有 Key、原文或译文。
+- [ ] 应用内更新成功；更新后按提示重新授权，划词恢复。
+
+## 9. Linux（Ubuntu 24.04 实机或虚拟机手动）
+
+- [ ] deb 与 AppImage 均能启动；手动输入、翻译剪贴板、设置、托盘菜单和开机启动可用。
+- [ ] 界面不出现朗读、替换和截图入口。
+- [ ] X11 会话中翻译剪贴板快捷键可用；Wayland 会话不报错，设置页说明不支持快捷键。
+- [ ] 有密钥环时 Key 可保存、读取和删除；没有密钥环时保存失败并给出明确提示。
 
 **待人工验收**：签名 Release、GitHub Actions Secrets 配置和真实 Windows 更新安装流程仍需发布方验证；源码测试不能替代这些检查。
