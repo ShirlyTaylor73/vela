@@ -81,8 +81,6 @@ struct Probe {
     y: i32,
     gesture: Gesture,
     drag_px: i32,
-    /// Window under the pointer, 0 for keyboard selections.
-    window: i64,
     at: Instant,
     wall_ms: u64,
 }
@@ -119,6 +117,7 @@ fn send(message: Message) {
 
 // --- Event tap thread -------------------------------------------------------
 
+/// Where the left button went down, unless that was on one of Vela's panels.
 static DOWN: Mutex<Option<(f64, f64)>> = Mutex::new(None);
 
 /// Waits for the permission, then listens until it is taken away again.
@@ -208,27 +207,24 @@ fn handle(kind: CGEventType, event: &CGEvent) {
     let flags = CGEvent::flags(event);
     let shift = flags.contains(CGEventFlags::MaskShift);
     let point = CGEvent::location(event);
-    let window =
-        CGEvent::integer_value_field(event, CGEventField::MouseEventWindowUnderMousePointer);
     match kind {
         CGEventType::LeftMouseDown => {
+            // Presses on Vela's own panels are clicks or selections inside Vela.
+            let panel = context::own_panel_at(point);
             if let Ok(mut down) = DOWN.lock() {
-                *down = Some((point.x, point.y));
+                *down = panel.is_none().then_some((point.x, point.y));
             }
-            if !bar_window::is_bar(window) {
+            if !panel.is_some_and(bar_window::is_bar) {
                 dismiss_bar();
             }
         }
         CGEventType::LeftMouseUp => {
             let start = DOWN.lock().ok().and_then(|mut down| down.take());
             let Some((x, y)) = start else { return };
-            if bar_window::is_bar(window) {
-                return;
-            }
             let distance = (point.x - x).hypot(point.y - y);
             let clicks = CGEvent::integer_value_field(event, CGEventField::MouseEventClickState);
             if let Some(gesture) = mouse_gesture(distance, clicks, shift) {
-                request_probe(point.x, point.y, gesture, distance, window);
+                request_probe(point.x, point.y, gesture, distance);
             }
         }
         CGEventType::RightMouseDown | CGEventType::ScrollWheel => dismiss_bar(),
@@ -237,7 +233,7 @@ fn handle(kind: CGEventType, event: &CGEvent) {
             let key = CGEvent::integer_value_field(event, CGEventField::KeyboardEventKeycode);
             let command = flags.contains(CGEventFlags::MaskCommand);
             match key_gesture(key as u16, shift, command) {
-                Some(gesture) => request_probe(point.x, point.y, gesture, 0.0, 0),
+                Some(gesture) => request_probe(point.x, point.y, gesture, 0.0),
                 None => send(Message::Cancel),
             }
         }
@@ -253,13 +249,12 @@ fn dismiss_bar() {
     }
 }
 
-fn request_probe(x: f64, y: f64, gesture: Gesture, distance: f64, window: i64) {
+fn request_probe(x: f64, y: f64, gesture: Gesture, distance: f64) {
     send(Message::Probe(Probe {
         x: x.round() as i32,
         y: y.round() as i32,
         gesture,
         drag_px: distance as i32,
-        window,
         at: Instant::now(),
         wall_ms: capture::prefetch_debug::now_ms(),
     }));
@@ -300,7 +295,6 @@ fn due(probe: &Probe, wait: Duration) -> Instant {
 fn settle(probe: &Probe) -> Option<Duration> {
     let (pid, app_id) = context::frontmost()?;
     if pid == std::process::id() as i32
-        || context::owns_window(probe.window)
         || !capture::auto_show_on_selection(&app_id)
     {
         return None;
