@@ -14,6 +14,16 @@ use tokenizers::Tokenizer;
 const MAX_SOURCE_TOKENS: usize = 128;
 const MAX_DECODE_STEPS: usize = 96;
 
+/// On ARM64 the optimized graph of these quantized models gives different
+/// logits on the first run than on later ones ("hello" became "哈哈"). Without
+/// optimization the output is stable, matches the unquantized model, and costs
+/// 10-80% more time on texts that take well under a second.
+const OPTIMIZATION: GraphOptimizationLevel = if cfg!(target_arch = "aarch64") {
+    GraphOptimizationLevel::Disable
+} else {
+    GraphOptimizationLevel::Level3
+};
+
 static RUNTIME: OnceLock<ort::environment::Environment> = OnceLock::new();
 static ENGINES: Mutex<Vec<Loaded>> = Mutex::new(Vec::new());
 
@@ -260,7 +270,7 @@ fn load_engine(model_dir: &Path, key: &str) -> Result<Loaded, String> {
     let tokenizer = load_tokenizer(&dir.join("tokenizer.json"))?;
     let encoder = Session::builder(env)
         .map_err(|err| err.to_string())?
-        .with_optimization_level(GraphOptimizationLevel::Level3)
+        .with_optimization_level(OPTIMIZATION)
         .map_err(|err| err.to_string())?
         .with_intra_threads(2)
         .map_err(|err| err.to_string())?
@@ -268,7 +278,7 @@ fn load_engine(model_dir: &Path, key: &str) -> Result<Loaded, String> {
         .map_err(|err| format!("无法载入离线编码器：{err}"))?;
     let decoder = Session::builder(env)
         .map_err(|err| err.to_string())?
-        .with_optimization_level(GraphOptimizationLevel::Level3)
+        .with_optimization_level(OPTIMIZATION)
         .map_err(|err| err.to_string())?
         .with_intra_threads(2)
         .map_err(|err| err.to_string())?
