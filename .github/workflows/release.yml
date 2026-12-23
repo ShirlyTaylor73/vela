@@ -52,7 +52,7 @@ jobs:
           - name: windows-x64
             os: windows-latest
           - name: macos-arm64
-            os: macos-latest
+            os: macos-15
           # ONNX Runtime's Linux library needs glibc 2.38, so not 22.04.
           - name: linux-x64
             os: ubuntu-24.04
