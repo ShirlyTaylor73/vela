@@ -321,7 +321,7 @@ fn on_mouse(wparam: WPARAM, lparam: LPARAM) {
             DOWN_X.with(|slot| slot.set(x));
             DOWN_Y.with(|slot| slot.set(y));
             // If the action bar is up and the click is outside it, dismiss it.
-            if crate::windows::bar_visible() && !crate::windows::bar_contains(x, y) {
+            if super::bar_window::bar_visible() && !super::bar_window::bar_contains(x, y) {
                 if let Some(app) = APP.get() {
                     crate::windows::hide_bar(app);
                 }
@@ -385,7 +385,7 @@ fn on_mouse(wparam: WPARAM, lparam: LPARAM) {
         }
         WM_RBUTTONDOWN | WM_MOUSEWHEEL | WM_MOUSEHWHEEL => {
             // 其它操作立刻收起入口，事件原样放行（本钩子不吞）。
-            if crate::windows::bar_visible() {
+            if super::bar_window::bar_visible() {
                 if let Some(app) = APP.get() {
                     crate::windows::hide_bar(app);
                 }
@@ -396,7 +396,7 @@ fn on_mouse(wparam: WPARAM, lparam: LPARAM) {
 }
 
 fn dismiss_bar_passthrough() {
-    if crate::windows::bar_visible() {
+    if super::bar_window::bar_visible() {
         if let Some(app) = APP.get() {
             crate::windows::hide_bar(app);
         }

@@ -24,7 +24,7 @@ pub fn remember() {
         SOURCE_HWND.store(hwnd.0 as isize, Ordering::Relaxed);
         SOURCE_PID.store(pid, Ordering::Relaxed);
     }
-    let exe = crate::capture::context::process_name(SOURCE_PID.load(Ordering::Relaxed));
+    let exe = super::context::process_name(SOURCE_PID.load(Ordering::Relaxed));
     if let Ok(mut slot) = SOURCE_EXE.lock() {
         *slot = exe;
     }
@@ -36,6 +36,12 @@ pub fn has_source() -> bool {
 
 pub fn source_exe() -> String {
     SOURCE_EXE.lock().map(|s| s.clone()).unwrap_or_default()
+}
+
+/// Whether the source's focused element accepts text; unknown here, so callers
+/// go by the process name.
+pub fn source_editable() -> Option<bool> {
+    None
 }
 
 pub fn source() -> Option<HWND> {

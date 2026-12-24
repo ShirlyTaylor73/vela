@@ -66,8 +66,7 @@ fn append_line(line: &str) {
 }
 
 fn log_dir() -> PathBuf {
-    let base = std::env::var("APPDATA").unwrap_or_else(|_| ".".to_string());
-    PathBuf::from(base).join("com.vela.desktop").join("logs")
+    crate::platform::paths::app_data_dir().join("logs")
 }
 
 /// Local-free UTC timestamp "YYYY-MM-DD HH:MM:SS", built from the epoch.

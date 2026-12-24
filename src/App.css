@@ -7,8 +7,8 @@
   overflow: hidden;
   background: var(--cd);
   border: 1px solid var(--ln);
+  /* 卡片占满窗口，投影由系统窗口负责；这里再加阴影只会填满圆角外的四个角 */
   border-radius: var(--radius-card);
-  box-shadow: var(--sh);
   color: var(--tx);
   user-select: none;
   position: relative;
@@ -106,29 +106,6 @@
   color: var(--ac);
 }
 
-/* 等待用户选择功能：四个字都可点、略强调 */
-.mode-tabs.choose .mode-tab.choose {
-  color: var(--tx);
-  background: var(--hv);
-  box-shadow: inset 0 0 0 1px var(--ln);
-}
-
-.mode-tabs.choose .mode-tab.choose:hover {
-  background: var(--acs);
-  color: var(--ac);
-  box-shadow: inset 0 0 0 1px var(--ac);
-}
-
-.choose-hint {
-  margin: 0 14px 8px;
-  padding: 8px 10px;
-  font-size: 12px;
-  line-height: 1.4;
-  color: var(--ac);
-  background: var(--acs);
-  border-radius: var(--radius-btn);
-}
-
 .icon-btn {
   width: 30px;
   height: 30px;
@@ -177,6 +154,35 @@
 
 .banner-btn:hover {
   filter: brightness(1.08);
+}
+
+/* macOS 授权引导 */
+.permission {
+  margin: 0 10px 8px;
+  padding: 10px 12px;
+  font-size: 12px;
+  line-height: 1.6;
+  background: var(--acs);
+  border-radius: var(--radius-btn);
+  flex-shrink: 0;
+}
+
+.permission p {
+  margin: 0 0 6px;
+}
+
+.permission-title {
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.permission-hint {
+  color: var(--mu);
+}
+
+.permission-actions {
+  display: flex;
+  gap: 8px;
 }
 
 /* 手动输入 */

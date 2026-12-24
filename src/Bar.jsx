@@ -4,21 +4,14 @@ import { listen } from "@tauri-apps/api/event";
 import "./tokens.css";
 import "./bar.css";
 
-const TIP_KEY = "vela.bar.tipSeen";
-
 function Bar() {
-  const [showTip, setShowTip] = createSignal(false);
   const [near, setNear] = createSignal(false);
   let ignoreUntil = 0;
 
   function openPanel() {
     if (Date.now() < ignoreUntil) return;
-    // 只取词并打开结果卡，不自动跑译/释/润——等用户在卡片上点四个字之一。
-    invoke("bar_pick", { action: "choose" });
-    if (!localStorage.getItem(TIP_KEY)) {
-      localStorage.setItem(TIP_KEY, "1");
-      setShowTip(false);
-    }
+    // 点开就翻译；释 / 润 / 读在结果卡顶部切换。
+    invoke("bar_pick", { action: "translate" });
   }
 
   onMount(() => {
@@ -26,10 +19,7 @@ function Bar() {
     listen("bar:show", () => {
       ignoreUntil = Date.now() + 180;
       invoke("bar_layout", { mode: "collapsed" });
-      if (!localStorage.getItem(TIP_KEY)) setShowTip(true);
     }).then((u) => unsubs.push(u));
-
-    listen("bar:hide", () => setShowTip(false)).then((u) => unsubs.push(u));
 
     const onKey = (e) => {
       if (e.key === "Escape") invoke("bar_hide");
@@ -51,19 +41,14 @@ function Bar() {
       <button
         type="button"
         class="bar-glyph"
-        aria-label="打开 Vela，选择功能"
-        title="打开后选择：译 / 释 / 润 / 读"
+        aria-label="用 Vela 翻译"
+        title="翻译"
         onClick={openPanel}
       >
         <span class="bar-glyph-mark" aria-hidden="true">
           V
         </span>
       </button>
-      {showTip() && (
-        <div class="bar-tip" role="status">
-          点开后选：译 / 释 / 润 / 读
-        </div>
-      )}
     </div>
   );
 }

@@ -1,7 +1,9 @@
-import { createMemo, createSignal, onCleanup, onMount, Show } from "solid-js";
+import { createMemo, createSignal, For, onCleanup, onMount, Show } from "solid-js";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
+import { IS_MAC, platform, refreshPlatform, watchPlatform } from "./platform";
+import { FREE_AI, MT_ENGINES, mtEngine } from "./services";
 import "./tokens.css";
 import "./App.css";
 
@@ -72,6 +74,8 @@ const MODES = [
   { id: "speak", label: "读" },
 ];
 
+const availableModes = () => MODES.filter((m) => m.id !== "speak" || platform().speech);
+
 /** 润色预设（少量）；其余用自定义要求。 */
 const POLISH_PRESETS = [
   {
@@ -100,13 +104,6 @@ const POLISH_PRESETS = [
   },
 ];
 
-const AI_KEY_FLAGS = {
-  deepseek: "hasDeepseekKey",
-  openai: "hasOpenaiKey",
-  moonshot: "hasMoonshotKey",
-  gemini: "hasGeminiKey",
-};
-
 function App() {
   const [source, setSource] = createSignal("");
   const [mtText, setMtText] = createSignal("");
@@ -123,10 +120,7 @@ function App() {
   const [mtSource, setMtSource] = createSignal("google");
   const [aiSource, setAiSource] = createSignal("free");
   const [localOnly, setLocalOnly] = createSignal(false);
-  const [hasDeepseekKey, setHasDeepseekKey] = createSignal(false);
-  const [hasOpenaiKey, setHasOpenaiKey] = createSignal(false);
-  const [hasMoonshotKey, setHasMoonshotKey] = createSignal(false);
-  const [hasGeminiKey, setHasGeminiKey] = createSignal(false);
+  const [aiProfiles, setAiProfiles] = createSignal([]);
   const [direction, setDirection] = createSignal("auto");
   const [style, setStyle] = createSignal("none");
   const [mtNote, setMtNote] = createSignal("");
@@ -171,8 +165,6 @@ function App() {
   const [primary, setPrimary] = createSignal("mt");
   // True while the AI is still generating after the 0.6s race fell back to MT.
   const [aiGenerating, setAiGenerating] = createSignal(false);
-  /** 已取词、等用户点顶部译/释/润/读，避免默认动作浪费请求。 */
-  const [awaitingChoice, setAwaitingChoice] = createSignal(false);
 
   const diffOps = createMemo(() => diffWords(source(), aiText()));
   const edited = {
@@ -222,7 +214,6 @@ function App() {
     setDiffExplanation("");
     setJustReplaced(false);
     setAiGenerating(false);
-    setAwaitingChoice(false);
   }
 
   function saveSettings(changedSetting) {
@@ -241,25 +232,12 @@ function App() {
     return run;
   }
 
-  function aiAvailable() {
-    const s = aiSource();
-    if (s === "free" || s === "ollama") return true;
-    const flag = AI_KEY_FLAGS[s];
-    if (!flag) return false;
-    return (
-      (s === "deepseek" && hasDeepseekKey()) ||
-      (s === "openai" && hasOpenaiKey()) ||
-      (s === "moonshot" && hasMoonshotKey()) ||
-      (s === "gemini" && hasGeminiKey())
-    );
-  }
-
   function resolveDisplayMode() {
     const dm = displayMode();
     if (dm === "ai-first") return "ai-first";
     if (dm === "mt-first") return "mt-first";
     if (dm === "compare") return "compare";
-    return aiAvailable() ? "ai-first" : "mt-first";
+    return "ai-first"; // auto：总有可用的 AI（至少有免费的）
   }
 
   async function requestSide(side, text, ticket) {
@@ -378,7 +356,6 @@ function App() {
   function runAction(action) {
     const text = source().trim();
     if (!text) return;
-    setAwaitingChoice(false);
     if (action === "speak") {
       const result = resultToSpeak();
       setMode("speak");
@@ -398,28 +375,6 @@ function App() {
       clearMt();
       translateSide("ai", text);
     }
-  }
-
-  function prepareChoice(text, editableFlag) {
-    mtGeneration += 1;
-    aiGeneration += 1;
-    setSource(text);
-    setFromSelection(true);
-    setEditable(Boolean(editableFlag));
-    setDiffExplanation("");
-    setJustReplaced(false);
-    setError("");
-    setSuggestScreenshot(false);
-    setMeta("");
-    clearMt();
-    clearAi();
-    setMtStatus("idle");
-    setAiStatus("idle");
-    setAiGenerating(false);
-    setMode("translate");
-    setShowSource(true);
-    setShowOptions(false);
-    setAwaitingChoice(true);
   }
 
   function swapResults() {
@@ -601,7 +556,7 @@ function App() {
   }
 
   onMount(() => {
-    const unsubs = [];
+    const unsubs = [watchPlatform()];
 
     invoke("get_settings")
       .then((settings) => {
@@ -609,10 +564,7 @@ function App() {
         if (!edited.mtSource) setMtSource(settings.mtSource || "google");
         if (!edited.aiSource) setAiSource(settings.aiSource || "free");
         setLocalOnly(Boolean(settings.localOnly));
-        setHasDeepseekKey(Boolean(settings.hasDeepseekKey));
-        setHasOpenaiKey(Boolean(settings.hasOpenaiKey));
-        setHasMoonshotKey(Boolean(settings.hasMoonshotKey));
-        setHasGeminiKey(Boolean(settings.hasGeminiKey));
+        setAiProfiles(settings.aiProfiles || []);
         if (!edited.style) setStyle(settings.style || "none");
         setDisplayMode(settings.displayMode || "compare");
       })
@@ -625,6 +577,7 @@ function App() {
     listen("translation-engines-changed", (event) => {
       const settings = event.payload || {};
       if (typeof settings.localOnly === "boolean") setLocalOnly(settings.localOnly);
+      if (settings.aiProfiles) setAiProfiles(settings.aiProfiles);
       if (settings.mtSource) {
         edited.mtSource = true;
         setMtSource(settings.mtSource);
@@ -642,15 +595,11 @@ function App() {
       const action = String(event.payload?.action ?? "translate");
       // 手动方向只对这一次选择有效；新选择回到「自动」。
       setDirection("auto");
-      if (action === "choose" || action === "pick" || action === "none") {
-        prepareChoice(text, event.payload?.editable);
-        return;
-      }
-      setAwaitingChoice(false);
       setSource(text);
       setFromSelection(true);
       setEditable(Boolean(event.payload?.editable));
       setDiffExplanation("");
+      setSuggestScreenshot(false);
       runAction(action || "translate");
     }).then((unsub) => unsubs.push(unsub));
 
@@ -678,6 +627,13 @@ function App() {
       setMtStatus("idle");
       setAiStatus("idle");
       const p = event.payload;
+      // 缺权限时由授权引导卡说明，不再重复报错。
+      if (p?.needsAccessibility) {
+        setError("");
+        setSuggestScreenshot(false);
+        refreshPlatform();
+        return;
+      }
       setError(typeof p?.message === "string" ? p.message : "取词失败");
       setSuggestScreenshot(Boolean(p?.suggestScreenshot));
     }).then((unsub) => unsubs.push(unsub));
@@ -702,7 +658,7 @@ function App() {
     }).then((unsub) => unsubs.push(unsub));
 
     listen("hotkey-error", (event) => {
-      setActionMsg(typeof event.payload === "string" ? event.payload : "快捷键 Ctrl+Alt+T 已被占用。");
+      setActionMsg(typeof event.payload === "string" ? event.payload : "快捷键已被占用。");
     }).then((unsub) => unsubs.push(unsub));
 
     const onKey = (event) => {
@@ -744,33 +700,12 @@ function App() {
   }
 
   function mtEngineLabel() {
-    switch (mtService()) {
-      case "mymemory":
-        return "MyMemory";
-      case "offline":
-        return "离线";
-      case "google":
-        return "Google";
-      default:
-        return "机器翻译";
-    }
+    return mtEngine(mtService() || mtSource())?.label || "";
   }
 
   function aiEngineLabel() {
-    switch (aiService() || aiSource()) {
-      case "deepseek":
-        return "DeepSeek";
-      case "openai":
-        return "OpenAI";
-      case "moonshot":
-        return "Moonshot";
-      case "gemini":
-        return "Gemini";
-      case "ollama":
-        return "Ollama";
-      default:
-        return "免费";
-    }
+    const id = aiService() || aiSource();
+    return aiProfiles().find((profile) => profile.id === id)?.name || "免费";
   }
 
   function styleLabel() {
@@ -824,17 +759,13 @@ function App() {
         <div class="head-left" title="语言方向">
           {headLabel()}
         </div>
-        <div class="mode-tabs" classList={{ choose: awaitingChoice() }}>
-          {MODES.map((m) => (
+        <div class="mode-tabs">
+          {availableModes().map((m) => (
             <button
               type="button"
               class="mode-tab"
-              classList={{
-                active: !awaitingChoice() && mode() === m.id,
-                choose: awaitingChoice(),
-              }}
+              classList={{ active: mode() === m.id }}
               aria-label={m.label}
-              title={awaitingChoice() ? `执行「${m.label}」` : undefined}
               onClick={() => {
                 if (source().trim()) runAction(m.id);
               }}
@@ -853,10 +784,6 @@ function App() {
         </div>
       </header>
 
-      <Show when={awaitingChoice() && source()}>
-        <div class="choose-hint">已取到文字 — 点上方「译 / 释 / 润 / 读」再执行，避免跑错浪费请求</div>
-      </Show>
-
       {/* 错误横幅 */}
       <Show when={actionMsg() || error()}>
         <div class="banner">
@@ -870,6 +797,19 @@ function App() {
               截图翻译
             </button>
           </Show>
+        </div>
+      </Show>
+
+      {/* macOS：划词和替换需要「辅助功能」权限 */}
+      <Show when={platform().needsAccessibility && !source()}>
+        <div class="permission">
+          <p class="permission-title">还差一步：允许 Vela 读取选中的文字</p>
+          <p>在「辅助功能」列表里打开 Vela，划词翻译和替换原文就能使用。现在也可以直接输入文字翻译。</p>
+          <p class="permission-hint">如果列表里的 Vela 已经打开却仍显示这条提示（更新后可能出现），请先用「−」移除它，再点下面的按钮。</p>
+          <div class="permission-actions">
+            <button type="button" class="act" onClick={() => invoke("request_accessibility")}>打开系统设置</button>
+            <button type="button" class="act" onClick={refreshPlatform}>重新检查</button>
+          </div>
         </div>
       </Show>
 
@@ -898,19 +838,21 @@ function App() {
             {source()}
           </span>
           <span class="source-expand">{showSource() ? "▾" : "▸"}</span>
-          <button
-            type="button"
-            class="mini-speak"
-            classList={{ active: speaking() }}
-            onClick={(e) => {
-              e.stopPropagation();
-              speakSource();
-            }}
-            aria-label={speaking() ? "停止朗读" : "朗读原文"}
-            title={speaking() ? "停止朗读" : "朗读原文"}
-          >
-            {speaking() ? "⏹" : "🔊"}
-          </button>
+          <Show when={platform().speech}>
+            <button
+              type="button"
+              class="mini-speak"
+              classList={{ active: speaking() }}
+              onClick={(e) => {
+                e.stopPropagation();
+                speakSource();
+              }}
+              aria-label={speaking() ? "停止朗读" : "朗读原文"}
+              title={speaking() ? "停止朗读" : "朗读原文"}
+            >
+              {speaking() ? "⏹" : "🔊"}
+            </button>
+          </Show>
         </div>
       </Show>
 
@@ -1040,7 +982,7 @@ function App() {
                 }}
               />
               <div class="polish-req-foot">
-                <span class="polish-hint">Ctrl+Enter 按当前要求重新生成</span>
+                <span class="polish-hint">{IS_MAC ? "⌘+Enter" : "Ctrl+Enter"} 按当前要求重新生成</span>
                 <button type="button" class="act polish-run" onClick={runPolishAgain}>
                   按要求改写
                 </button>
@@ -1120,9 +1062,7 @@ function App() {
                 value={mtSource()}
                 onChange={(e) => onSetting("mtSource", () => setMtSource(e.currentTarget.value))}
               >
-                <option value="google">Google</option>
-                <option value="mymemory">MyMemory</option>
-                <option value="offline">离线</option>
+                <For each={MT_ENGINES}>{(engine) => <option value={engine.id}>{engine.label}</option>}</For>
               </select>
             </label>
             <label class="opt-row">
@@ -1139,13 +1079,12 @@ function App() {
           </Show>
           <label class="opt-row">
             <span>AI 引擎</span>
-            <select disabled={localOnly()} value={aiSource()} onChange={(e) => onSetting("aiSource", () => setAiSource(e.currentTarget.value))}>
-              <option value="free">免费</option>
-              <option value="deepseek">DeepSeek</option>
-              <option value="openai">OpenAI</option>
-              <option value="moonshot">Moonshot</option>
-              <option value="gemini">Gemini</option>
-              <option value="ollama">Ollama</option>
+            <select disabled={localOnly()} onChange={(e) => onSetting("aiSource", () => setAiSource(e.currentTarget.value))}>
+              {/* 列表会整体更新，所以选中状态写在选项上，不写在 select 上 */}
+              <option value={FREE_AI} selected={aiSource() === FREE_AI}>免费</option>
+              <For each={aiProfiles()}>
+                {(p) => <option value={p.id} selected={aiSource() === p.id}>{p.name}</option>}
+              </For>
             </select>
           </label>
         </div>

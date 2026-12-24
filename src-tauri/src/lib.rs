@@ -1,15 +1,14 @@
+mod ai;
 mod capture;
-mod dpapi;
+mod http;
 mod ocr;
 mod offline;
 mod paragraph;
-mod picker;
+mod platform;
 mod screenshot;
 mod screenshot_flow;
-mod secrets;
 mod selection;
 mod settings;
-mod speech;
 mod suggest;
 mod translate;
 mod windows;
@@ -20,10 +19,11 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{LazyLock, Mutex, OnceLock};
 
 use crate::ocr::Recognizer;
+use crate::platform::{geometry, panel_window, permission, picker, speech};
 use serde::Serialize;
 use tauri::{
     menu::{CheckMenuItem, Menu, MenuItem},
-    tray::{MouseButton, TrayIconBuilder, TrayIconEvent},
+    tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
     Emitter, Manager, PhysicalPosition, PhysicalSize, WebviewUrl, WebviewWindowBuilder,
     WindowEvent,
 };
@@ -95,21 +95,20 @@ fn parse_screenshot_shortcut(raw: &str) -> Shortcut {
     raw.parse::<Shortcut>().unwrap_or_else(|_| default_screenshot_shortcut())
 }
 
-/// 把快捷键转成用户可读的 "Ctrl+Alt+Shift+T" 形式。
+/// 把快捷键转成用户可读的形式："Ctrl+Alt+Shift+T"，macOS 上是 "⌃⌥⇧T"。
 fn format_shortcut(sc: &Shortcut) -> String {
-    let mut parts: Vec<String> = Vec::new();
-    if sc.mods.contains(Modifiers::CONTROL) {
-        parts.push("Ctrl".into());
-    }
-    if sc.mods.contains(Modifiers::ALT) {
-        parts.push("Alt".into());
-    }
-    if sc.mods.contains(Modifiers::SHIFT) {
-        parts.push("Shift".into());
-    }
-    if sc.mods.contains(Modifiers::SUPER) {
-        parts.push("Win".into());
-    }
+    let (names, separator) = if cfg!(target_os = "macos") {
+        (["⌃", "⌥", "⇧", "⌘"], "")
+    } else {
+        (["Ctrl", "Alt", "Shift", "Win"], "+")
+    };
+    let flags = [Modifiers::CONTROL, Modifiers::ALT, Modifiers::SHIFT, Modifiers::SUPER];
+    let mut parts: Vec<String> = flags
+        .iter()
+        .zip(names)
+        .filter(|(flag, _)| sc.mods.contains(**flag))
+        .map(|(_, name)| name.to_string())
+        .collect();
     let key = sc.key.to_string();
     let key = key
         .strip_prefix("Key")
@@ -117,15 +116,73 @@ fn format_shortcut(sc: &Shortcut) -> String {
         .unwrap_or(&key)
         .to_string();
     parts.push(key);
-    parts.join("+")
+    parts.join(separator)
 }
 
 /// 把错误提示里的 {shortcut} 和 {screenshot} 占位符替换成当前快捷键。
 fn fill_shortcut(msg: String) -> String {
     let clip = format_shortcut(&current_clipboard_shortcut());
-    let shot = format_shortcut(&current_screenshot_shortcut());
-    msg.replace("{shortcut}", &clip)
-        .replace("{screenshot}", &shot)
+    let shot = platform::capabilities()
+        .screenshot
+        .then(|| format_shortcut(&current_screenshot_shortcut()));
+    fill_placeholders(msg, &clip, shot.as_deref())
+}
+
+/// `screenshot` 为 None 表示当前系统没有截图翻译，去掉提示里的这条建议。
+fn fill_placeholders(msg: String, clipboard: &str, screenshot: Option<&str>) -> String {
+    let msg = match screenshot {
+        Some(label) => msg.replace("{screenshot}", label),
+        None => msg.replace("按 {screenshot} 截图翻译，或", ""),
+    };
+    msg.replace("{shortcut}", clipboard)
+}
+
+/// 注册全局快捷键；当前会话不支持时（如 Wayland）跳过。
+fn register_shortcut(app: &tauri::AppHandle, shortcut: Shortcut) -> Result<(), String> {
+    if !platform::capabilities().global_shortcut {
+        return Ok(());
+    }
+    app.global_shortcut().register(shortcut).map_err(|err| err.to_string())
+}
+
+fn unregister_shortcut(app: &tauri::AppHandle, shortcut: Shortcut) {
+    if platform::capabilities().global_shortcut {
+        let _ = app.global_shortcut().unregister(shortcut);
+    }
+}
+
+/// 当前系统支持哪些功能，前端据此隐藏入口。
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PlatformInfo {
+    os: &'static str,
+    selection: bool,
+    writeback: bool,
+    screenshot: bool,
+    speech: bool,
+    global_shortcut: bool,
+    /// macOS：还没有拿到「辅助功能」权限。
+    needs_accessibility: bool,
+}
+
+#[tauri::command]
+fn get_platform_info() -> PlatformInfo {
+    let caps = platform::capabilities();
+    PlatformInfo {
+        os: std::env::consts::OS,
+        selection: caps.selection,
+        writeback: caps.writeback,
+        screenshot: caps.screenshot,
+        speech: caps.speech,
+        global_shortcut: caps.global_shortcut,
+        needs_accessibility: !permission::granted(),
+    }
+}
+
+/// 打开系统的「辅助功能」授权页面（只有 macOS 需要）。
+#[tauri::command]
+fn request_accessibility() {
+    permission::request();
 }
 
 /// 让「设置页开关」和「托盘菜单勾选」能互相改对方：保存托盘里的
@@ -147,6 +204,18 @@ struct SelectionPayload {
 struct CaptureErrorPayload {
     message: String,
     suggest_screenshot: bool,
+    /// macOS 缺「辅助功能」权限：前端改为显示授权引导。
+    needs_accessibility: bool,
+}
+
+impl CaptureErrorPayload {
+    fn new(message: String) -> Self {
+        Self {
+            message: fill_shortcut(message),
+            suggest_screenshot: platform::capabilities().screenshot,
+            needs_accessibility: !permission::granted(),
+        }
+    }
 }
 
 #[derive(Serialize, Clone)]
@@ -174,24 +243,13 @@ struct OcrResultPayload {
     engine_label: String,
 }
 
-fn screenshot_engine_label(use_ai: bool, source: &str) -> String {
-    let name = match source {
+fn mt_name(source: &str) -> &str {
+    match source {
         "google" => "Google",
-        "mymemory" => "MyMemory",
-        "offline" => "离线",
+        "microsoft" => "微软",
         "deepl" => "DeepL",
-        "deepseek" => "DeepSeek",
-        "openai" => "OpenAI",
-        "moonshot" => "Moonshot",
-        "gemini" => "Gemini",
-        "ollama" => "Ollama",
-        "free" => "免费 AI",
+        "offline" => "离线",
         other => other,
-    };
-    if use_ai {
-        format!("AI · {name}")
-    } else {
-        format!("机器翻译 · {name}")
     }
 }
 
@@ -223,7 +281,7 @@ fn settings_dir(app: &tauri::AppHandle) -> Result<std::path::PathBuf, String> {
 /// 打开结果窗时的默认动作：由 suggest() 按文字内容和母语决定，
 /// 不读取、不沿用上一次使用过的动作。
 fn recommend_action(app: &tauri::AppHandle, text: &str) -> String {
-    let editable = capture::is_editable_exe(&writeback::target::source_exe());
+    let editable = capture::source_is_editable();
     let native = settings_dir(app)
         .map(|dir| settings::load(&dir).native)
         .unwrap_or_else(|_| "zh".into());
@@ -504,7 +562,7 @@ async fn overlay_select(
     }
 
     let (recognized, pixels) = tauri::async_runtime::spawn_blocking(move || {
-        let engine = ocr::WindowsOcr;
+        let engine = ocr::Engine;
         let result = engine.recognize(&pixels, w, h);
         (result, pixels)
     })
@@ -539,33 +597,18 @@ async fn overlay_select(
         .collect::<Vec<_>>()
         .join("\n");
     let target = translate::resolve_target(&all_text, &native, None);
-    let mt_source = if stored.local_only {
-        "offline".to_string()
-    } else {
-        stored.mt_source.clone()
-    };
-    let ai_source = if stored.local_only {
-        "ollama".to_string()
-    } else {
-        stored.ai_source.clone()
-    };
-    let keys = translate::ProviderKeys {
-        deepl: stored.deepl_key.clone(),
-        deepseek: stored.deepseek_key.clone(),
-        openai: stored.openai_key.clone(),
-        moonshot: stored.moonshot_key.clone(),
-        gemini: stored.gemini_key.clone(),
-        ollama_model: stored.ollama_model.clone(),
-    };
+    // 完全本地模式下，load 已经换成离线翻译和本机 Ollama。
+    let mt_source = stored.mt_source.clone();
+    let ai = stored.ai();
     let model_dir = settings_dir(&app)
         .unwrap_or_else(|_| std::env::temp_dir().join("Vela"))
         .join("models");
     // 盖回原位只显示一路：按「结果显示方式」在 AI / 机器翻译之间选。
-    let use_ai = screenshot_flow::prefer_ai_for_overlay(&stored.display_mode, &ai_source, &keys);
+    let use_ai = screenshot_flow::prefer_ai_for_overlay(&stored.display_mode);
     let engine_label = if use_ai {
-        screenshot_engine_label(true, &ai_source)
+        format!("AI · {}", ai.name)
     } else {
-        screenshot_engine_label(false, &mt_source)
+        format!("机器翻译 · {}", mt_name(&mt_source))
     };
     let (translator, concurrency) = if use_ai {
         let style = if stored.style == "none" {
@@ -574,11 +617,11 @@ async fn overlay_select(
             Some(stored.style.clone())
         };
         debug_log(&format!(
-            "overlay_select: engine=ai source={ai_source} mode={}",
-            stored.display_mode
+            "overlay_select: engine=ai source={} mode={}",
+            ai.id, stored.display_mode
         ));
         (
-            screenshot_flow::ai_translator(ai_source, style, native, keys),
+            screenshot_flow::ai_translator(ai, style, native),
             1usize,
         )
     } else {
@@ -674,23 +717,16 @@ fn save_settings(app: tauri::AppHandle, settings: settings::Settings) -> Result<
     {
         return Err("截图翻译快捷键格式不对。例如：Ctrl+Alt+S。".into());
     }
-    // Persist and broadcast the same effective engines used by local-only translation.
-    let settings = settings.normalize();
-    let theme = settings.theme.clone();
-    let new_shortcut = settings.clipboard_shortcut.clone();
-    let new_screenshot = settings.screenshot_shortcut.clone();
     let old = settings_dir(&app)
         .map(|dir| settings::load(&dir))
         .unwrap_or_default();
-    settings::save(&settings_dir(&app)?, &settings)?;
-    let _ = app.emit(
-        "translation-engines-changed",
-        serde_json::json!({
-            "mtSource": settings.mt_source,
-            "aiSource": settings.ai_source,
-            "localOnly": settings.local_only,
-        }),
-    );
+    // Broadcast the engines in effect: local-only mode may have replaced them.
+    let settings = settings::save(&settings_dir(&app)?, &settings)?;
+    let theme = settings.theme.clone();
+    let new_shortcut = settings.clipboard_shortcut.clone();
+    let new_screenshot = settings.screenshot_shortcut.clone();
+    capture::set_auto_show_icon(settings.auto_show_icon);
+    engines_changed(&app, &settings);
     // 主题变化后广播给所有窗口（bar / panel / settings），让它们即时切换。
     let _ = app.emit("theme-changed", theme);
     if old.clipboard_shortcut != new_shortcut {
@@ -702,33 +738,91 @@ fn save_settings(app: tauri::AppHandle, settings: settings::Settings) -> Result<
     Ok(())
 }
 
+/// Tell the panel and the settings window which engines there are now.
+fn engines_changed(app: &tauri::AppHandle, settings: &settings::Settings) {
+    let _ = app.emit(
+        "translation-engines-changed",
+        serde_json::json!({
+            "mtSource": settings.mt_source,
+            "aiSource": settings.ai_source,
+            "aiProfiles": settings.ai_profiles,
+            "localOnly": settings.local_only,
+        }),
+    );
+}
+
+/// Add or change an AI service. Returns its id.
+#[tauri::command]
+fn save_ai_profile(app: tauri::AppHandle, profile: ai::Profile, key: String) -> Result<String, String> {
+    let dir = settings_dir(&app)?;
+    let id = settings::save_profile(&dir, profile, &key)?;
+    engines_changed(&app, &settings::load(&dir));
+    Ok(id)
+}
+
+#[tauri::command]
+fn delete_ai_profile(app: tauri::AppHandle, id: String) -> Result<(), String> {
+    let dir = settings_dir(&app)?;
+    settings::delete_profile(&dir, &id)?;
+    engines_changed(&app, &settings::load(&dir));
+    Ok(())
+}
+
+/// Models offered by the service being edited, which may not be saved yet.
+#[tauri::command]
+async fn list_ai_models(
+    app: tauri::AppHandle,
+    mut profile: ai::Profile,
+    key: String,
+) -> Result<Vec<String>, String> {
+    let stored = settings::load(&settings_dir(&app)?);
+    // The model is what the user is about to choose.
+    let model = std::mem::replace(&mut profile.model, "-".into());
+    let mut profile = profile.cleaned()?;
+    profile.model = model;
+    allow_test(&stored, &profile)?;
+    profile.key = match key.trim() {
+        "" => stored.profile(&profile.id).map(|saved| saved.key).unwrap_or_default(),
+        key => key.to_string(),
+    };
+    ai::list_models(&profile).await
+}
+
+fn allow_test(stored: &settings::Settings, profile: &ai::Profile) -> Result<(), String> {
+    if stored.local_only && !profile.is_local() {
+        return Err("完全本地模式已开启，已阻止连接其他服务。".into());
+    }
+    Ok(())
+}
+
 /// 重新注册「翻译剪贴板」快捷键并更新全局状态；失败表示新快捷键被占用。
 fn rearm_clipboard_shortcut(app: &tauri::AppHandle, raw: &str) -> Result<(), String> {
     let parsed = parse_clipboard_shortcut(raw);
-    let _ = app.global_shortcut().unregister(current_clipboard_shortcut());
+    unregister_shortcut(app, current_clipboard_shortcut());
     if let Ok(mut guard) = CLIPBOARD_SHORTCUT
         .get_or_init(|| Mutex::new(default_clipboard_shortcut()))
         .lock()
     {
         *guard = parsed;
     }
-    app.global_shortcut()
-        .register(parsed)
+    register_shortcut(app, parsed)
         .map_err(|err| format!("翻译剪贴板快捷键 {} 已被占用。{err}", format_shortcut(&parsed)))
 }
 
 /// 重新注册「截图翻译」快捷键并更新全局状态；失败表示新快捷键被占用。
 fn rearm_screenshot_shortcut(app: &tauri::AppHandle, raw: &str) -> Result<(), String> {
     let parsed = parse_screenshot_shortcut(raw);
-    let _ = app.global_shortcut().unregister(current_screenshot_shortcut());
+    unregister_shortcut(app, current_screenshot_shortcut());
     if let Ok(mut guard) = SCREENSHOT_SHORTCUT
         .get_or_init(|| Mutex::new(default_screenshot_shortcut()))
         .lock()
     {
         *guard = parsed;
     }
-    app.global_shortcut()
-        .register(parsed)
+    if !platform::capabilities().screenshot {
+        return Ok(());
+    }
+    register_shortcut(app, parsed)
         .map_err(|err| format!("截图翻译快捷键 {} 已被占用。{err}", format_shortcut(&parsed)))
 }
 
@@ -767,8 +861,7 @@ fn set_autostart(app: tauri::AppHandle, enabled: bool) -> Result<bool, String> {
 
 #[tauri::command]
 fn delete_key(app: tauri::AppHandle, name: String) -> Result<(), String> {
-    settings::delete_key(&settings_dir(&app)?, &name);
-    Ok(())
+    settings::delete_key(&settings_dir(&app)?, &name)
 }
 
 #[tauri::command]
@@ -792,13 +885,15 @@ async fn translate_text(
     let stored = settings_dir(&app)
         .map(|dir| settings::load(&dir))
         .unwrap_or_default();
-    let mut mt_source = mt_source.unwrap_or_else(|| stored.mt_source.clone());
-    let mut ai_source = ai_source.unwrap_or_else(|| stored.ai_source.clone());
-    // 完全本地模式：强制离线翻译 + Ollama，不发任何请求到外网。
-    if stored.local_only {
-        mt_source = "offline".into();
-        ai_source = "ollama".into();
-    }
+    // 完全本地模式：load 已经换成离线翻译和本机 Ollama，忽略界面传来的引擎，不发任何请求到外网。
+    let (mt_source, ai) = if stored.local_only {
+        (stored.mt_source.clone(), stored.ai())
+    } else {
+        (
+            mt_source.unwrap_or_else(|| stored.mt_source.clone()),
+            ai_source.and_then(|id| stored.profile(&id)).unwrap_or_else(|| stored.ai()),
+        )
+    };
     let style = style.unwrap_or(stored.style.clone());
     let direction = direction.unwrap_or_else(|| "auto".into());
     let mode = mode.unwrap_or_else(|| "translate".into());
@@ -811,14 +906,6 @@ async fn translate_text(
     };
     let native = stored.native.clone();
     let target = translate::resolve_target(text, &native, manual);
-    let keys = translate::ProviderKeys {
-        deepl: stored.deepl_key,
-        deepseek: stored.deepseek_key,
-        openai: stored.openai_key,
-        moonshot: stored.moonshot_key,
-        gemini: stored.gemini_key,
-        ollama_model: stored.ollama_model,
-    };
     let model_dir = settings_dir(&app)
         .unwrap_or_else(|_| std::env::temp_dir().join("Vela"))
         .join("models");
@@ -833,7 +920,7 @@ async fn translate_text(
                 target,
                 &mt_source,
                 &model_dir,
-                &keys.deepl,
+                &stored.deepl_key,
                 &move |status| {
                     let _ = app_status.emit(
                         "mt-status",
@@ -852,13 +939,12 @@ async fn translate_text(
             let (text, service, error) = translate::translate_ai(
                 text,
                 target,
-                &ai_source,
+                &ai,
                 style_ref,
                 &mode,
                 &polish_level,
                 &polish_instruction,
                 &native,
-                &keys,
                 &move |chunk| {
                     let _ = app_chunk.emit(
                         "ai-chunk",
@@ -877,13 +963,13 @@ async fn translate_text(
                 text,
                 target,
                 &mt_source,
-                &ai_source,
+                &ai,
                 style_ref,
                 &mode,
                 &polish_level,
                 &polish_instruction,
                 &native,
-                &keys,
+                &stored.deepl_key,
                 &model_dir,
             )
             .await;
@@ -933,7 +1019,7 @@ fn debug_log(msg: &str) {
 }
 
 fn hide_result(app: &tauri::AppHandle) {
-    translate::cancel_ai();
+    ai::cancel();
     speech::stop();
     if let Some(window) = app.get_webview_window("panel") {
         let _ = window.hide();
@@ -943,8 +1029,8 @@ fn hide_result(app: &tauri::AppHandle) {
 }
 
 fn arm_dismiss(app: &tauri::AppHandle) {
-    let _ = app.global_shortcut().unregister(dismiss_shortcut());
-    let _ = app.global_shortcut().register(dismiss_shortcut());
+    unregister_shortcut(app, dismiss_shortcut());
+    let _ = register_shortcut(app, dismiss_shortcut());
 }
 
 /// 让 Esc 全局快捷键只在「结果窗 / 截图框选层 / 钉住窗」需要时注册。
@@ -960,7 +1046,7 @@ fn sync_dismiss(app: &tauri::AppHandle) {
     if OVERLAY_ACTIVE.load(Ordering::SeqCst) || panel_visible || has_pinned {
         arm_dismiss(app);
     } else {
-        let _ = app.global_shortcut().unregister(dismiss_shortcut());
+        unregister_shortcut(app, dismiss_shortcut());
     }
 }
 
@@ -999,7 +1085,7 @@ fn bar_pick(app: tauri::AppHandle, action: String) {
         match captured {
             Ok(text) => {
                 place_and_show(&app);
-                let editable = capture::is_editable_exe(&writeback::target::source_exe());
+                let editable = capture::source_is_editable();
                 let _ = app.emit(
                     "selection-captured",
                     SelectionPayload { text, action, editable },
@@ -1009,10 +1095,7 @@ fn bar_pick(app: tauri::AppHandle, action: String) {
                 place_and_show(&app);
                 let _ = app.emit(
                     "capture-error",
-                    CaptureErrorPayload {
-                        message: fill_shortcut(err),
-                        suggest_screenshot: true,
-                    },
+                    CaptureErrorPayload::new(err),
                 );
             }
         }
@@ -1072,17 +1155,31 @@ fn stop_speak() {
     speech::stop();
 }
 
-#[tauri::command]
-fn replace_text(text: String, original: String) -> Result<(), String> {
+// Windows 只允许拥有前台的线程把焦点交还给别的窗口，所以写回留在主线程；
+// macOS 上主线程必须空闲，系统才会更新前台应用，所以放到后台线程。
+#[cfg_attr(windows, tauri::command)]
+#[cfg_attr(not(windows), tauri::command(async))]
+fn replace_text(app: tauri::AppHandle, text: String, original: String) -> Result<(), String> {
     let exe = writeback::target::source_exe();
-    writeback::write_ready(&text, &exe)?;
+    let written = writeback::write_ready(&text, &exe);
+    reshow_panel(&app);
+    written?;
     writeback::undo::store(original);
     Ok(())
 }
 
-#[tauri::command]
-fn undo_text() -> Result<Option<String>, String> {
-    writeback::undo::undo()
+#[cfg_attr(windows, tauri::command)]
+#[cfg_attr(not(windows), tauri::command(async))]
+fn undo_text(app: tauri::AppHandle) -> Result<Option<String>, String> {
+    let undone = writeback::undo::undo();
+    reshow_panel(&app);
+    undone
+}
+
+fn reshow_panel(app: &tauri::AppHandle) {
+    if let Some(window) = windows::panel(app) {
+        panel_window::reshow(&window);
+    }
 }
 
 #[tauri::command]
@@ -1095,70 +1192,43 @@ async fn explain_diff(app: tauri::AppHandle, original: String, polished: String)
     let stored = settings_dir(&app)
         .map(|dir| settings::load(&dir))
         .unwrap_or_default();
-    let ai_source = ai_source_for_settings(&stored).to_string();
-    let keys = translate::ProviderKeys {
-        deepl: stored.deepl_key,
-        deepseek: stored.deepseek_key,
-        openai: stored.openai_key,
-        moonshot: stored.moonshot_key,
-        gemini: stored.gemini_key,
-        ollama_model: stored.ollama_model,
-    };
-    translate::explain_diff(&original, &polished, &ai_source, &keys, &stored.native).await
+    translate::explain_diff(&original, &polished, &stored.ai(), &stored.native).await
 }
 
-fn ai_source_for_settings(settings: &settings::Settings) -> &str {
-    if settings.local_only {
-        "ollama"
-    } else {
-        &settings.ai_source
-    }
-}
-
+/// Test DeepL or a saved AI service.
 #[tauri::command]
-async fn test_ai_connection(
-    app: tauri::AppHandle,
-    source: String,
-    key: Option<String>,
-) -> Result<String, String> {
-    let stored = settings_dir(&app)
-        .map(|dir| settings::load(&dir))
-        .unwrap_or_default();
-    if stored.local_only && source != "ollama" {
-        return Err("完全本地模式已开启，已阻止云端连接测试。".into());
+async fn test_ai_connection(app: tauri::AppHandle, source: String) -> Result<String, String> {
+    let stored = settings::load(&settings_dir(&app)?);
+    if source == "deepl" {
+        if stored.local_only {
+            return Err("完全本地模式已开启，已阻止连接其他服务。".into());
+        }
+        return translate::test_deepl(&stored.deepl_key).await;
     }
-    let keys = translate::ProviderKeys {
-        deepl: stored.deepl_key,
-        deepseek: stored.deepseek_key,
-        openai: stored.openai_key,
-        moonshot: stored.moonshot_key,
-        gemini: stored.gemini_key,
-        ollama_model: stored.ollama_model,
-    };
-    let override_key = key.unwrap_or_default();
-    translate::test_connection(&source, &override_key, &keys).await
-}
-
-#[tauri::command]
-async fn detect_ollama() -> Result<Vec<String>, String> {
-    translate::detect_ollama().await
+    let profile = stored.profile(&source).ok_or("找不到这个 AI 服务。")?;
+    allow_test(&stored, &profile)?;
+    translate::test_ai(&profile).await
 }
 
 fn place_and_show(app: &tauri::AppHandle) {
     let Some(window) = app.get_webview_window("panel") else {
         return;
     };
-    if let Ok((x, y)) = selection::cursor_pos() {
-        let size = window
-            .outer_size()
-            .unwrap_or(tauri::PhysicalSize::new(440, 280));
-        let (px, py) =
-            selection::clamp_near_cursor(x, y, size.width as i32, size.height as i32);
-        let _ = window.set_position(PhysicalPosition::new(px, py));
+    match selection::cursor_pos() {
+        Ok((x, y)) => {
+            let size = window
+                .outer_size()
+                .unwrap_or(tauri::PhysicalSize::new(440, 280));
+            let scale = window.scale_factor().unwrap_or(1.0);
+            let (width, height) = geometry::window_size(size, scale);
+            let (px, py) = selection::clamp_near_cursor(x, y, width, height);
+            let _ = window.set_position(geometry::to_position(px, py));
+        }
+        Err(_) => {
+            let _ = window.center();
+        }
     }
-    let _ = window.show();
-    let _ = window.unminimize();
-    let _ = window.set_focus();
+    panel_window::show(&window);
     arm_dismiss(app);
 }
 
@@ -1171,7 +1241,7 @@ pub(crate) fn show_captured(app: &tauri::AppHandle, text: String) {
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
         place_and_show(&app);
-        let editable = capture::is_editable_exe(&writeback::target::source_exe());
+        let editable = capture::source_is_editable();
         let action = recommend_action(&app, &text);
         let _ = app.emit(
             "selection-captured",
@@ -1195,14 +1265,14 @@ pub(crate) fn on_hotkey(app: &tauri::AppHandle) {
         let captured = tauri::async_runtime::spawn_blocking(move || {
             match capture::capture_allow_partial(allow_partial) {
                 Ok(text) => Ok(text),
+                Err(err) if !permission::granted() => Err(err),
                 Err(_) => {
                     // No selection captured: for chat apps, select the whole
                     // input field and try once more.
                     let exe = writeback::target::source_exe();
                     let pol = writeback::policy::for_exe(&exe);
                     if pol.select_all {
-                        use ::windows::Win32::UI::Input::KeyboardAndMouse::{VK_CONTROL, VIRTUAL_KEY};
-                        capture::input::send_chord(&[VK_CONTROL], VIRTUAL_KEY(0x41));
+                        capture::input::send_chord(&[platform::input::PRIMARY], platform::input::KEY_A);
                         capture::capture()
                     } else {
                         Err("没有取到选中文字。请先选中要处理的文字。".into())
@@ -1215,7 +1285,7 @@ pub(crate) fn on_hotkey(app: &tauri::AppHandle) {
         match captured {
             Ok(text) => {
                 place_and_show(&app);
-                let editable = capture::is_editable_exe(&writeback::target::source_exe());
+                let editable = capture::source_is_editable();
                 let action = recommend_action(&app, &text);
                 let _ = app.emit(
                     "selection-captured",
@@ -1226,10 +1296,7 @@ pub(crate) fn on_hotkey(app: &tauri::AppHandle) {
                 place_and_show(&app);
                 let _ = app.emit(
                     "capture-error",
-                    CaptureErrorPayload {
-                        message: fill_shortcut(err),
-                        suggest_screenshot: true,
-                    },
+                    CaptureErrorPayload::new(err),
                 );
             }
         }
@@ -1237,9 +1304,23 @@ pub(crate) fn on_hotkey(app: &tauri::AppHandle) {
     });
 }
 
+/// 启动时注册一个快捷键；被占用就打开结果卡说明。
+fn register_at_startup(app: &tauri::AppHandle, shortcut: Shortcut, name: &str) {
+    let Err(err) = register_shortcut(app, shortcut) else {
+        return;
+    };
+    let message = format!("{name} {} 已被占用。{err}", format_shortcut(&shortcut));
+    let handle = app.clone();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(800)).await;
+        place_and_show(&handle);
+        let _ = handle.emit("hotkey-error", message);
+    });
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
+    platform::register_plugins(tauri::Builder::default())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             place_and_show(app);
@@ -1293,6 +1374,8 @@ pub fn run() {
                 .build(),
         )
         .setup(|app| {
+            platform::setup(app.handle());
+            let caps = platform::capabilities();
             let autostart = CheckMenuItem::with_id(
                 app,
                 "autostart",
@@ -1307,7 +1390,12 @@ pub fn run() {
             let quit = MenuItem::with_id(app, "quit", "退出", true, None::<&str>)?;
             let settings_item = MenuItem::with_id(app, "settings", "设置", true, None::<&str>)?;
             let screenshot_item = MenuItem::with_id(app, "screenshot", "截图翻译", true, None::<&str>)?;
-            let menu = Menu::with_items(app, &[&screenshot_item, &settings_item, &autostart, &quit])?;
+            let open_item = MenuItem::with_id(app, "open", "打开 Vela", true, None::<&str>)?;
+            let menu = Menu::with_items(app, &[&open_item])?;
+            if caps.screenshot {
+                menu.append(&screenshot_item)?;
+            }
+            menu.append_items(&[&settings_item, &autostart, &quit])?;
             let mut tray = TrayIconBuilder::new()
                 .tooltip("Vela")
                 .menu(&menu)
@@ -1315,6 +1403,8 @@ pub fn run() {
                 .on_menu_event(move |app, event| {
                     if event.id.as_ref() == "quit" {
                         app.exit(0);
+                    } else if event.id.as_ref() == "open" {
+                        place_and_show(app);
                     } else if event.id.as_ref() == "settings" {
                         windows::open_settings(app);
                     } else if event.id.as_ref() == "screenshot" {
@@ -1337,9 +1427,17 @@ pub fn run() {
                 .on_tray_icon_event(|tray, event| {
                     if let TrayIconEvent::Click {
                         button: MouseButton::Left,
+                        button_state,
                         ..
                     } = event
                     {
+                        if !cfg!(windows) {
+                            // 左键打开结果卡，可以直接输入文字翻译。
+                            if button_state == MouseButtonState::Up {
+                                place_and_show(tray.app_handle());
+                            }
+                            return;
+                        }
                         // 左键点击托盘：在光标处呼出动作条，作为无快捷键时的入口。
                         if let Ok((x, y)) = selection::cursor_pos() {
                             windows::show_bar(tray.app_handle(), x, y, "translate".into());
@@ -1358,18 +1456,13 @@ pub fn run() {
             }
 
             let shortcut = Shortcut::new(Some(Modifiers::CONTROL | Modifiers::ALT), Code::KeyT);
-            if let Err(err) = app.global_shortcut().register(shortcut) {
-                let message = format!("快捷键 Ctrl+Alt+T 已被占用。{err}");
-                let handle = app.handle().clone();
-                tauri::async_runtime::spawn(async move {
-                    tokio::time::sleep(std::time::Duration::from_millis(800)).await;
-                    place_and_show(&handle);
-                    let _ = handle.emit("hotkey-error", message);
-                });
+            if caps.selection {
+                register_at_startup(app.handle(), shortcut, "快捷键");
             }
 
             // 注册「翻译剪贴板」快捷键，并用它更新全局状态供 handler 对比。
-            let stored = settings_dir(&app.handle()).map(|dir| settings::load(&dir)).unwrap_or_default();
+            let stored = settings_dir(app.handle()).map(|dir| settings::load(&dir)).unwrap_or_default();
+            capture::set_auto_show_icon(stored.auto_show_icon);
             let clip_shortcut = parse_clipboard_shortcut(&stored.clipboard_shortcut);
             if let Ok(mut guard) = CLIPBOARD_SHORTCUT
                 .get_or_init(|| Mutex::new(default_clipboard_shortcut()))
@@ -1377,16 +1470,7 @@ pub fn run() {
             {
                 *guard = clip_shortcut;
             }
-            if let Err(err) = app.global_shortcut().register(clip_shortcut) {
-                let label = format_shortcut(&clip_shortcut);
-                let message = format!("翻译剪贴板快捷键 {label} 已被占用。{err}");
-                let handle = app.handle().clone();
-                tauri::async_runtime::spawn(async move {
-                    tokio::time::sleep(std::time::Duration::from_millis(800)).await;
-                    place_and_show(&handle);
-                    let _ = handle.emit("hotkey-error", message);
-                });
-            }
+            register_at_startup(app.handle(), clip_shortcut, "翻译剪贴板快捷键");
 
             // 注册「截图翻译」快捷键，并用它更新全局状态供 handler 对比。
             let shot_shortcut = parse_screenshot_shortcut(&stored.screenshot_shortcut);
@@ -1396,15 +1480,8 @@ pub fn run() {
             {
                 *guard = shot_shortcut;
             }
-            if let Err(err) = app.global_shortcut().register(shot_shortcut) {
-                let label = format_shortcut(&shot_shortcut);
-                let message = format!("截图翻译快捷键 {label} 已被占用。{err}");
-                let handle = app.handle().clone();
-                tauri::async_runtime::spawn(async move {
-                    tokio::time::sleep(std::time::Duration::from_millis(800)).await;
-                    place_and_show(&handle);
-                    let _ = handle.emit("hotkey-error", message);
-                });
+            if caps.screenshot {
+                register_at_startup(app.handle(), shot_shortcut, "截图翻译快捷键");
             }
 
             if let Some(window) = app.get_webview_window("panel") {
@@ -1430,9 +1507,20 @@ pub fn run() {
                     }
                 });
             }
+
+            // 没有「辅助功能」权限时划词完全不可用，启动后直接打开结果卡引导授权。
+            if !permission::granted() {
+                let handle = app.handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    tokio::time::sleep(std::time::Duration::from_millis(800)).await;
+                    place_and_show(&handle);
+                });
+            }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            get_platform_info,
+            request_accessibility,
             translate_text,
             get_settings,
             save_settings,
@@ -1448,7 +1536,9 @@ pub fn run() {
             copy_text,
             explain_diff,
             test_ai_connection,
-            detect_ollama,
+            save_ai_profile,
+            delete_ai_profile,
+            list_ai_models,
             bar_pick,
             bar_hide,
             bar_layout,
@@ -1464,21 +1554,20 @@ pub fn run() {
             overlay_cancel,
             screenshot_translate
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while running tauri application")
+        .run(|_app, _event| {
+            // 已在运行时再次打开应用（Finder、Launchpad）：显示结果卡。
+            #[cfg(target_os = "macos")]
+            if let tauri::RunEvent::Reopen { .. } = _event {
+                place_and_show(_app);
+            }
+        });
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn local_only_mode_forces_local_ai_for_polish_explanations() {
-        let mut settings = settings::Settings::default();
-        settings.local_only = true;
-        settings.ai_source = "deepseek".into();
-        assert_eq!(ai_source_for_settings(&settings), "ollama");
-    }
 
     #[test]
     fn default_clipboard_shortcut_is_ctrl_alt_shift_t() {
@@ -1506,34 +1595,30 @@ mod tests {
             Some(Modifiers::CONTROL | Modifiers::ALT | Modifiers::SHIFT),
             Code::KeyT,
         );
-        assert_eq!(format_shortcut(&sc), "Ctrl+Alt+Shift+T");
+        let expected = if cfg!(target_os = "macos") { "⌃⌥⇧T" } else { "Ctrl+Alt+Shift+T" };
+        assert_eq!(format_shortcut(&sc), expected);
     }
 
     #[test]
-    fn fill_shortcut_replaces_placeholder() {
-        if let Ok(mut guard) = CLIPBOARD_SHORTCUT
-            .get_or_init(|| Mutex::new(default_clipboard_shortcut()))
-            .lock()
-        {
-            *guard = default_clipboard_shortcut();
-        }
-        let msg = fill_shortcut("不支持。可按 {shortcut} 翻译。".to_string());
-        assert!(msg.contains("Ctrl+Alt+Shift+T"));
-        assert!(!msg.contains("{shortcut}"));
+    fn placeholders_are_replaced_by_the_current_shortcuts() {
+        let msg = "可以按 {screenshot} 截图翻译，或手动复制后按 {shortcut} 翻译剪贴板内容。";
+        assert_eq!(
+            fill_placeholders(msg.into(), "Ctrl+Alt+Shift+T", Some("Ctrl+Alt+S")),
+            "可以按 Ctrl+Alt+S 截图翻译，或手动复制后按 Ctrl+Alt+Shift+T 翻译剪贴板内容。"
+        );
     }
 
     #[test]
-    fn fill_shortcut_replaces_screenshot_placeholder() {
-        if let Ok(mut guard) = SCREENSHOT_SHORTCUT
-            .get_or_init(|| Mutex::new(default_screenshot_shortcut()))
-            .lock()
-        {
-            *guard = default_screenshot_shortcut();
+    fn screenshot_hint_is_dropped_where_unsupported() {
+        use capture::CaptureError;
+        for err in [
+            CaptureError::ElevatedTarget,
+            CaptureError::Timeout,
+            CaptureError::InputBlocked,
+            CaptureError::Unsupported,
+        ] {
+            let msg = fill_placeholders(err.user_message(), "⌃⌥⇧T", None);
+            assert!(msg.ends_with("可以手动复制后按 ⌃⌥⇧T 翻译剪贴板内容。"), "{msg}");
         }
-        let msg = fill_shortcut("可按 {screenshot} 截图翻译，或按 {shortcut} 翻译剪贴板。".to_string());
-        assert!(msg.contains("Ctrl+Alt+S"));
-        assert!(msg.contains("Ctrl+Alt+Shift+T"));
-        assert!(!msg.contains("{screenshot}"));
-        assert!(!msg.contains("{shortcut}"));
     }
 }

@@ -21,9 +21,7 @@ pub fn paste_text(text: &str, pol: &Policy) -> Result<(), String> {
     }
 
     thread::sleep(Duration::from_millis(pol.restore_ms));
-    let after = unsafe {
-        windows::Win32::System::DataExchange::GetClipboardSequenceNumber()
-    };
+    let after = capture::clipboard::sequence();
     capture::clipboard::restore(snap, after);
     Ok(())
 }

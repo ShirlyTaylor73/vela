@@ -19,9 +19,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 use super::clipboard;
 use super::context::Ctx;
-use super::error::{CaptureError, Outcome, Via};
 use super::input;
-use super::log;
+use crate::capture::error::{self, CaptureError, Outcome, Via};
+use crate::capture::log;
 
 pub fn copykey_selection(ctx: &Ctx, allow_partial: bool) -> Outcome {
     if ctx.elevated {
@@ -60,7 +60,7 @@ pub fn copykey_selection(ctx: &Ctx, allow_partial: bool) -> Outcome {
         ));
     }
 
-    let electron = super::is_electron_editor(&ctx.exe);
+    let electron = crate::capture::is_electron_editor(&ctx.exe);
     if electron {
         return electron_copy(ctx, snap, allow_partial);
     }
@@ -156,7 +156,7 @@ fn electron_copy(ctx: &Ctx, snap: clipboard::Snapshot, allow_partial: bool) -> O
 }
 
 fn sanitize_text(text: String) -> Outcome {
-    match super::error::sanitize(&text) {
+    match error::sanitize(&text) {
         Some(text) => Outcome::Text {
             text,
             via: Via::CopyKey,
@@ -324,7 +324,7 @@ fn poll_text(before: u32, prev: &Option<String>, first: u32, second: u32) -> Opt
 }
 
 fn finish(ctx: &Ctx, snap: clipboard::Snapshot, before: u32, method: &str) -> Outcome {
-    let electron = super::is_electron_editor(&ctx.exe);
+    let electron = crate::capture::is_electron_editor(&ctx.exe);
     let prev = snap.unicode_text();
     let first = if electron { 40 } else { 25 };
     let second = if electron { 80 } else { 60 };
@@ -338,7 +338,7 @@ fn finish(ctx: &Ctx, snap: clipboard::Snapshot, before: u32, method: &str) -> Ou
         &ctx.exe,
     );
     clipboard::restore(snap, after);
-    match text.and_then(|t| super::error::sanitize(&t)) {
+    match text.and_then(|t| error::sanitize(&t)) {
         Some(text) => Outcome::Text {
             text,
             via: Via::CopyKey,

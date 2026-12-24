@@ -88,7 +88,7 @@ pub fn backup() -> Result<Snapshot, String> {
         }
         if attempts >= backoff_ms.len() {
             let holder = open_holder_name();
-            super::log::log_capture("", "copy", "occupied", 0, &holder);
+            crate::capture::log::log_capture("", "copy", "occupied", 0, &holder);
             return Err(if holder.is_empty() {
                 "剪贴板被其他程序占用，请稍后重试。".to_string()
             } else {
@@ -179,6 +179,11 @@ fn read_format(fmt: u32) -> Option<Vec<u8>> {
         let _ = GlobalUnlock(hg);
     }
     Some(out)
+}
+
+/// Counter the system bumps on every clipboard change.
+pub fn sequence() -> u32 {
+    unsafe { GetClipboardSequenceNumber() }
 }
 
 /// Restore only if the clipboard sequence number still matches the value

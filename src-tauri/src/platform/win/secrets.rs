@@ -12,7 +12,7 @@ use windows::Win32::Security::Credentials::{
     CredDeleteW, CredFree, CredReadW, CRED_TYPE_GENERIC,
 };
 
-use crate::dpapi;
+use super::dpapi;
 
 pub fn load(dir: &Path, name: &str) -> String {
     if let Some(text) = read_file(dir, name) {
@@ -33,10 +33,11 @@ pub fn store(dir: &Path, name: &str, value: &str) -> Result<(), String> {
     fs::write(&path, encrypted).map_err(|err| format!("无法保存 Key：{err}"))
 }
 
-pub fn discard(dir: &Path, name: &str) {
+pub fn discard(dir: &Path, name: &str) -> Result<(), String> {
     let _ = fs::remove_file(key_path(dir, name));
     delete_target(&target_name(name));
     delete_target(&legacy_target_name(name));
+    Ok(())
 }
 
 fn key_path(dir: &Path, name: &str) -> PathBuf {

@@ -5,10 +5,9 @@ use std::sync::Mutex;
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
-use windows::Win32::UI::Input::KeyboardAndMouse::VIRTUAL_KEY;
-
 use super::target;
 use crate::capture;
+use crate::platform::input::{KEY_Z, PRIMARY};
 
 struct Slot {
     original: String,
@@ -41,8 +40,7 @@ pub fn undo() -> Result<Option<String>, String> {
     // Bring the source window back before undoing, so Ctrl+Z lands in the app
     // the text was written into, not in Vela.
     target::switch_back_and_verify()?;
-    let chord = [windows::Win32::UI::Input::KeyboardAndMouse::VK_CONTROL];
-    if !capture::input::send_chord(&chord, VIRTUAL_KEY(0x5A)) {
+    if !capture::input::send_chord(&[PRIMARY], KEY_Z) {
         return Err("无法发送撤销。".into());
     }
     if fresh.is_some() {

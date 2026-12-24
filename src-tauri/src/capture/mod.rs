@@ -1,19 +1,20 @@
 //! Capture chain: try UI Automation first (no clipboard), then simulated copy.
 
-pub(crate) mod clipboard;
-pub(crate) mod context;
-mod copykey;
-mod error;
-pub(crate) mod input;
-mod log;
+pub(crate) mod error;
+pub(crate) mod log;
 pub(crate) mod prefetch_debug;
 pub(crate) mod selection_cache;
-pub(crate) mod uia;
 
-pub use prefetch_debug::{PrefetchDebug, PrefetchEvent, PrefetchPhase};
+pub(crate) use crate::platform::{clipboard, context, input};
+
+pub use prefetch_debug::{PrefetchDebug, PrefetchEvent};
+// Only pickers use it, and Linux has none yet.
+#[cfg(not(target_os = "linux"))]
+pub use prefetch_debug::PrefetchPhase;
 
 pub use error::{sanitize, CaptureError, Outcome, Via};
 
+use crate::platform::{accessibility, copykey};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::time::Instant;
@@ -21,7 +22,11 @@ use std::time::Instant;
 /// Serializes captures so a second trigger never races the first on the clipboard.
 static CAPTURE_LOCK: Mutex<()> = Mutex::new(());
 
-/// Process name (e.g. "chrome.exe") of the current foreground window.
+// Apps are identified by process name on Windows ("chrome.exe") and by bundle
+// identifier on macOS ("com.google.chrome"). The two never collide, so the
+// tables below hold both.
+
+/// Identifier of the current foreground app.
 pub fn current_exe() -> String {
     context::collect().exe
 }
@@ -49,7 +54,58 @@ pub fn is_editable_exe(exe: &str) -> bool {
         "pwsh.exe",
         "devenv.exe",
     ];
+    const EDITABLE_BUNDLES: [&str; 11] = [
+        "com.tencent.xinwechat",
+        "com.tencent.qq",
+        "com.alibaba.dingtalkmac",
+        "com.tinyspeck.slackmacgap",
+        "com.electron.lark",
+        "com.apple.textedit",
+        "com.apple.notes",
+        "com.microsoft.word",
+        "com.microsoft.outlook",
+        "com.kingsoft.wpsoffice.mac",
+        "com.apple.iwork.pages",
+    ];
     EDITABLE.iter().any(|e| exe.contains(e))
+        || EDITABLE_BUNDLES.contains(&exe.as_str())
+        || ELECTRON_BUNDLES.contains(&exe.as_str())
+        || TERMINAL_BUNDLES.contains(&exe.as_str())
+}
+
+const ELECTRON_BUNDLES: [&str; 6] = [
+    "com.microsoft.vscode",
+    "com.microsoft.vscodeinsiders",
+    "com.todesktop.230313mzl4w4u92", // Cursor
+    "com.exafunction.windsurf",
+    "com.trae.app",
+    "cn.trae.app",
+];
+
+const TERMINAL_BUNDLES: [&str; 8] = [
+    "com.apple.terminal",
+    "com.googlecode.iterm2",
+    "dev.warp.warp-stable",
+    "com.mitchellh.ghostty",
+    "net.kovidgoyal.kitty",
+    "org.alacritty",
+    "com.github.wez.wezterm",
+    "co.zeit.hyper",
+];
+
+/// Whether the remembered source accepts text: what the system reported about
+/// its focused element, or else the app table above.
+pub fn source_is_editable() -> bool {
+    use crate::writeback::target;
+    target::source_editable().unwrap_or_else(|| is_editable_exe(&target::source_exe()))
+}
+
+/// Shell apps where a drag moves or selects files instead of text.
+pub fn is_file_manager(exe: &str) -> bool {
+    matches!(
+        exe.to_ascii_lowercase().as_str(),
+        "com.apple.finder" | "com.apple.dock" | "explorer.exe"
+    )
 }
 
 /// Electron / Chromium 编辑器：UIA 常不可靠，复制也需要更长等待。
@@ -61,6 +117,7 @@ pub fn is_electron_editor(exe: &str) -> bool {
         || exe.ends_with("code - insiders.exe")
         || exe.ends_with("windsurf.exe")
         || exe.ends_with("trae.exe")
+        || ELECTRON_BUNDLES.contains(&exe.as_str())
 }
 
 /// 终端类进程：选区后不应自动出入口（Ctrl+C 会中断进程）。
@@ -72,12 +129,20 @@ pub fn is_terminal_exe(exe: &str) -> bool {
         || exe.ends_with("pwsh.exe")
         || exe.ends_with("windows terminal.exe")
         || exe.contains("mintty")
+        || TERMINAL_BUNDLES.contains(&exe.as_str())
 }
 
 /// 选区后是否自动弹出入口图标。终端默认仅热键（避免误触 Ctrl+C 中断）。
 /// 代码编辑器仍出小图标，但不默认静默预取词。
 pub fn auto_show_on_selection(exe: &str) -> bool {
-    !is_terminal_exe(exe)
+    AUTO_SHOW_ICON.load(Ordering::Relaxed) && !is_terminal_exe(exe)
+}
+
+/// 设置里的「选中文字后显示小图标」。放在内存里，监听线程不用读设置文件。
+static AUTO_SHOW_ICON: AtomicBool = AtomicBool::new(true);
+
+pub fn set_auto_show_icon(enabled: bool) {
+    AUTO_SHOW_ICON.store(enabled, Ordering::Relaxed);
 }
 
 /// 可编辑场景出条更晚，减少「选中为了删除」时的打扰。
@@ -92,7 +157,7 @@ pub fn selection_settle_ms(exe: &str) -> u32 {
 /// Probe with UI Automation only — never touches the clipboard. Used by the
 /// action-bar trigger, which must not disturb the user's clipboard on selection.
 pub fn probe_uia_only() -> Outcome {
-    uia::uia_selection()
+    accessibility::selection()
 }
 
 /// 后台静默取词是否仍在进行（Electron arm）。
@@ -107,6 +172,7 @@ fn outcome_reason(outcome: &Outcome) -> &'static str {
         Outcome::Unsupported => "unsupported",
         Outcome::Failed(CaptureError::InputBlocked) => "input_blocked",
         Outcome::Failed(CaptureError::ElevatedTarget) => "elevated",
+        Outcome::Failed(CaptureError::NeedsAccessibility) => "needs_accessibility",
         Outcome::Failed(CaptureError::Timeout) => "timeout",
         Outcome::Failed(CaptureError::PasswordField) => "password",
         Outcome::Failed(CaptureError::NoSelection) => "no_selection",
@@ -149,7 +215,7 @@ pub fn arm_electron_selection_with(ev: &PrefetchEvent) -> Option<String> {
     }
     let budget = std::time::Duration::from_millis(ev.budget_ms);
     // 先 UIA（子树 TextPattern），再剪贴板。Cursor 上注入 Ctrl+C 常不改 seq。
-    let uia = uia::uia_selection();
+    let uia = accessibility::selection();
     if let Outcome::Text { text, .. } = uia {
         selection_cache::store(text.clone(), ctx.exe.clone());
         prefetch_debug::log_line(
@@ -252,7 +318,7 @@ pub fn log_focus_stage(stage: &str, exe: &str) {
     if !prefetch_debug::config().log {
         return;
     }
-    let (fg, focus) = prefetch_debug::focus_pair();
+    let (fg, focus) = context::focus_pair();
     log::log_diag(&format!(
         "focus stage={stage} exe={exe} fg={fg} focus={focus}"
     ));
@@ -379,7 +445,7 @@ fn try_capture(allow_partial: bool) -> Outcome {
         }
     }
 
-    let uia = uia::uia_selection();
+    let uia = accessibility::selection();
     match uia {
         Outcome::Text { ref text, .. } => {
             selection_cache::store(text.clone(), ctx.exe.clone());
@@ -457,6 +523,7 @@ fn outcome_result(outcome: &Outcome) -> &'static str {
             CaptureError::PasswordField => "password",
             CaptureError::ElevatedTarget => "elevated",
             CaptureError::InputBlocked => "input_blocked",
+            CaptureError::NeedsAccessibility => "needs_accessibility",
             CaptureError::NoSelection => "no_selection",
             CaptureError::Unsupported => "unsupported",
             CaptureError::Other(msg) => {
@@ -467,5 +534,28 @@ fn outcome_result(outcome: &Outcome) -> &'static str {
                 }
             }
         },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn app_rules_cover_windows_and_macos_identifiers() {
+        for id in ["Cursor.exe", "Code.exe", "com.microsoft.VSCode", "com.todesktop.230313mzl4w4u92"] {
+            assert!(is_electron_editor(id), "{id}");
+            assert!(is_editable_exe(id), "{id}");
+            assert!(!is_terminal_exe(id), "{id}");
+        }
+        for id in ["WindowsTerminal.exe", "com.apple.Terminal", "com.googlecode.iterm2", "dev.warp.Warp-Stable"] {
+            assert!(is_terminal_exe(id), "{id}");
+            assert!(!auto_show_on_selection(id), "{id}");
+        }
+        for id in ["chrome.exe", "com.google.Chrome", "com.apple.Safari", ""] {
+            assert!(!is_editable_exe(id), "{id}");
+            assert!(auto_show_on_selection(id), "{id}");
+        }
+        assert!(is_file_manager("com.apple.finder"));
     }
 }
