@@ -12,7 +12,7 @@
     "allow-delete-key",
     "allow-autostart",
     "allow-test-ai-connection",
-    "allow-detect-ollama",
+    "allow-ai-profiles",
     "allow-settings-close",
     "updater:default"
   ]

@@ -1,4 +1,6 @@
+mod ai;
 mod capture;
+mod http;
 mod ocr;
 mod offline;
 mod paragraph;
@@ -241,24 +243,13 @@ struct OcrResultPayload {
     engine_label: String,
 }
 
-fn screenshot_engine_label(use_ai: bool, source: &str) -> String {
-    let name = match source {
+fn mt_name(source: &str) -> &str {
+    match source {
         "google" => "Google",
-        "mymemory" => "MyMemory",
-        "offline" => "离线",
+        "microsoft" => "微软",
         "deepl" => "DeepL",
-        "deepseek" => "DeepSeek",
-        "openai" => "OpenAI",
-        "moonshot" => "Moonshot",
-        "gemini" => "Gemini",
-        "ollama" => "Ollama",
-        "free" => "免费 AI",
+        "offline" => "离线",
         other => other,
-    };
-    if use_ai {
-        format!("AI · {name}")
-    } else {
-        format!("机器翻译 · {name}")
     }
 }
 
@@ -606,33 +597,18 @@ async fn overlay_select(
         .collect::<Vec<_>>()
         .join("\n");
     let target = translate::resolve_target(&all_text, &native, None);
-    let mt_source = if stored.local_only {
-        "offline".to_string()
-    } else {
-        stored.mt_source.clone()
-    };
-    let ai_source = if stored.local_only {
-        "ollama".to_string()
-    } else {
-        stored.ai_source.clone()
-    };
-    let keys = translate::ProviderKeys {
-        deepl: stored.deepl_key.clone(),
-        deepseek: stored.deepseek_key.clone(),
-        openai: stored.openai_key.clone(),
-        moonshot: stored.moonshot_key.clone(),
-        gemini: stored.gemini_key.clone(),
-        ollama_model: stored.ollama_model.clone(),
-    };
+    // 完全本地模式下，load 已经换成离线翻译和本机 Ollama。
+    let mt_source = stored.mt_source.clone();
+    let ai = stored.ai();
     let model_dir = settings_dir(&app)
         .unwrap_or_else(|_| std::env::temp_dir().join("Vela"))
         .join("models");
     // 盖回原位只显示一路：按「结果显示方式」在 AI / 机器翻译之间选。
-    let use_ai = screenshot_flow::prefer_ai_for_overlay(&stored.display_mode, &ai_source, &keys);
+    let use_ai = screenshot_flow::prefer_ai_for_overlay(&stored.display_mode);
     let engine_label = if use_ai {
-        screenshot_engine_label(true, &ai_source)
+        format!("AI · {}", ai.name)
     } else {
-        screenshot_engine_label(false, &mt_source)
+        format!("机器翻译 · {}", mt_name(&mt_source))
     };
     let (translator, concurrency) = if use_ai {
         let style = if stored.style == "none" {
@@ -641,11 +617,11 @@ async fn overlay_select(
             Some(stored.style.clone())
         };
         debug_log(&format!(
-            "overlay_select: engine=ai source={ai_source} mode={}",
-            stored.display_mode
+            "overlay_select: engine=ai source={} mode={}",
+            ai.id, stored.display_mode
         ));
         (
-            screenshot_flow::ai_translator(ai_source, style, native, keys),
+            screenshot_flow::ai_translator(ai, style, native),
             1usize,
         )
     } else {
@@ -741,24 +717,16 @@ fn save_settings(app: tauri::AppHandle, settings: settings::Settings) -> Result<
     {
         return Err("截图翻译快捷键格式不对。例如：Ctrl+Alt+S。".into());
     }
-    // Persist and broadcast the same effective engines used by local-only translation.
-    let settings = settings.normalize();
-    let theme = settings.theme.clone();
-    let new_shortcut = settings.clipboard_shortcut.clone();
-    let new_screenshot = settings.screenshot_shortcut.clone();
     let old = settings_dir(&app)
         .map(|dir| settings::load(&dir))
         .unwrap_or_default();
-    settings::save(&settings_dir(&app)?, &settings)?;
+    // Broadcast the engines in effect: local-only mode may have replaced them.
+    let settings = settings::save(&settings_dir(&app)?, &settings)?;
+    let theme = settings.theme.clone();
+    let new_shortcut = settings.clipboard_shortcut.clone();
+    let new_screenshot = settings.screenshot_shortcut.clone();
     capture::set_auto_show_icon(settings.auto_show_icon);
-    let _ = app.emit(
-        "translation-engines-changed",
-        serde_json::json!({
-            "mtSource": settings.mt_source,
-            "aiSource": settings.ai_source,
-            "localOnly": settings.local_only,
-        }),
-    );
+    engines_changed(&app, &settings);
     // 主题变化后广播给所有窗口（bar / panel / settings），让它们即时切换。
     let _ = app.emit("theme-changed", theme);
     if old.clipboard_shortcut != new_shortcut {
@@ -766,6 +734,63 @@ fn save_settings(app: tauri::AppHandle, settings: settings::Settings) -> Result<
     }
     if old.screenshot_shortcut != new_screenshot {
         rearm_screenshot_shortcut(&app, &new_screenshot)?;
+    }
+    Ok(())
+}
+
+/// Tell the panel and the settings window which engines there are now.
+fn engines_changed(app: &tauri::AppHandle, settings: &settings::Settings) {
+    let _ = app.emit(
+        "translation-engines-changed",
+        serde_json::json!({
+            "mtSource": settings.mt_source,
+            "aiSource": settings.ai_source,
+            "aiProfiles": settings.ai_profiles,
+            "localOnly": settings.local_only,
+        }),
+    );
+}
+
+/// Add or change an AI service. Returns its id.
+#[tauri::command]
+fn save_ai_profile(app: tauri::AppHandle, profile: ai::Profile, key: String) -> Result<String, String> {
+    let dir = settings_dir(&app)?;
+    let id = settings::save_profile(&dir, profile, &key)?;
+    engines_changed(&app, &settings::load(&dir));
+    Ok(id)
+}
+
+#[tauri::command]
+fn delete_ai_profile(app: tauri::AppHandle, id: String) -> Result<(), String> {
+    let dir = settings_dir(&app)?;
+    settings::delete_profile(&dir, &id)?;
+    engines_changed(&app, &settings::load(&dir));
+    Ok(())
+}
+
+/// Models offered by the service being edited, which may not be saved yet.
+#[tauri::command]
+async fn list_ai_models(
+    app: tauri::AppHandle,
+    mut profile: ai::Profile,
+    key: String,
+) -> Result<Vec<String>, String> {
+    let stored = settings::load(&settings_dir(&app)?);
+    // The model is what the user is about to choose.
+    let model = std::mem::replace(&mut profile.model, "-".into());
+    let mut profile = profile.cleaned()?;
+    profile.model = model;
+    allow_test(&stored, &profile)?;
+    profile.key = match key.trim() {
+        "" => stored.profile(&profile.id).map(|saved| saved.key).unwrap_or_default(),
+        key => key.to_string(),
+    };
+    ai::list_models(&profile).await
+}
+
+fn allow_test(stored: &settings::Settings, profile: &ai::Profile) -> Result<(), String> {
+    if stored.local_only && !profile.is_local() {
+        return Err("完全本地模式已开启，已阻止连接其他服务。".into());
     }
     Ok(())
 }
@@ -860,13 +885,15 @@ async fn translate_text(
     let stored = settings_dir(&app)
         .map(|dir| settings::load(&dir))
         .unwrap_or_default();
-    let mut mt_source = mt_source.unwrap_or_else(|| stored.mt_source.clone());
-    let mut ai_source = ai_source.unwrap_or_else(|| stored.ai_source.clone());
-    // 完全本地模式：强制离线翻译 + Ollama，不发任何请求到外网。
-    if stored.local_only {
-        mt_source = "offline".into();
-        ai_source = "ollama".into();
-    }
+    // 完全本地模式：load 已经换成离线翻译和本机 Ollama，忽略界面传来的引擎，不发任何请求到外网。
+    let (mt_source, ai) = if stored.local_only {
+        (stored.mt_source.clone(), stored.ai())
+    } else {
+        (
+            mt_source.unwrap_or_else(|| stored.mt_source.clone()),
+            ai_source.and_then(|id| stored.profile(&id)).unwrap_or_else(|| stored.ai()),
+        )
+    };
     let style = style.unwrap_or(stored.style.clone());
     let direction = direction.unwrap_or_else(|| "auto".into());
     let mode = mode.unwrap_or_else(|| "translate".into());
@@ -879,14 +906,6 @@ async fn translate_text(
     };
     let native = stored.native.clone();
     let target = translate::resolve_target(text, &native, manual);
-    let keys = translate::ProviderKeys {
-        deepl: stored.deepl_key,
-        deepseek: stored.deepseek_key,
-        openai: stored.openai_key,
-        moonshot: stored.moonshot_key,
-        gemini: stored.gemini_key,
-        ollama_model: stored.ollama_model,
-    };
     let model_dir = settings_dir(&app)
         .unwrap_or_else(|_| std::env::temp_dir().join("Vela"))
         .join("models");
@@ -901,7 +920,7 @@ async fn translate_text(
                 target,
                 &mt_source,
                 &model_dir,
-                &keys.deepl,
+                &stored.deepl_key,
                 &move |status| {
                     let _ = app_status.emit(
                         "mt-status",
@@ -920,13 +939,12 @@ async fn translate_text(
             let (text, service, error) = translate::translate_ai(
                 text,
                 target,
-                &ai_source,
+                &ai,
                 style_ref,
                 &mode,
                 &polish_level,
                 &polish_instruction,
                 &native,
-                &keys,
                 &move |chunk| {
                     let _ = app_chunk.emit(
                         "ai-chunk",
@@ -945,13 +963,13 @@ async fn translate_text(
                 text,
                 target,
                 &mt_source,
-                &ai_source,
+                &ai,
                 style_ref,
                 &mode,
                 &polish_level,
                 &polish_instruction,
                 &native,
-                &keys,
+                &stored.deepl_key,
                 &model_dir,
             )
             .await;
@@ -1001,7 +1019,7 @@ fn debug_log(msg: &str) {
 }
 
 fn hide_result(app: &tauri::AppHandle) {
-    translate::cancel_ai();
+    ai::cancel();
     speech::stop();
     if let Some(window) = app.get_webview_window("panel") {
         let _ = window.hide();
@@ -1174,53 +1192,22 @@ async fn explain_diff(app: tauri::AppHandle, original: String, polished: String)
     let stored = settings_dir(&app)
         .map(|dir| settings::load(&dir))
         .unwrap_or_default();
-    let ai_source = ai_source_for_settings(&stored).to_string();
-    let keys = translate::ProviderKeys {
-        deepl: stored.deepl_key,
-        deepseek: stored.deepseek_key,
-        openai: stored.openai_key,
-        moonshot: stored.moonshot_key,
-        gemini: stored.gemini_key,
-        ollama_model: stored.ollama_model,
-    };
-    translate::explain_diff(&original, &polished, &ai_source, &keys, &stored.native).await
+    translate::explain_diff(&original, &polished, &stored.ai(), &stored.native).await
 }
 
-fn ai_source_for_settings(settings: &settings::Settings) -> &str {
-    if settings.local_only {
-        "ollama"
-    } else {
-        &settings.ai_source
-    }
-}
-
+/// Test DeepL or a saved AI service.
 #[tauri::command]
-async fn test_ai_connection(
-    app: tauri::AppHandle,
-    source: String,
-    key: Option<String>,
-) -> Result<String, String> {
-    let stored = settings_dir(&app)
-        .map(|dir| settings::load(&dir))
-        .unwrap_or_default();
-    if stored.local_only && source != "ollama" {
-        return Err("完全本地模式已开启，已阻止云端连接测试。".into());
+async fn test_ai_connection(app: tauri::AppHandle, source: String) -> Result<String, String> {
+    let stored = settings::load(&settings_dir(&app)?);
+    if source == "deepl" {
+        if stored.local_only {
+            return Err("完全本地模式已开启，已阻止连接其他服务。".into());
+        }
+        return translate::test_deepl(&stored.deepl_key).await;
     }
-    let keys = translate::ProviderKeys {
-        deepl: stored.deepl_key,
-        deepseek: stored.deepseek_key,
-        openai: stored.openai_key,
-        moonshot: stored.moonshot_key,
-        gemini: stored.gemini_key,
-        ollama_model: stored.ollama_model,
-    };
-    let override_key = key.unwrap_or_default();
-    translate::test_connection(&source, &override_key, &keys).await
-}
-
-#[tauri::command]
-async fn detect_ollama() -> Result<Vec<String>, String> {
-    translate::detect_ollama().await
+    let profile = stored.profile(&source).ok_or("找不到这个 AI 服务。")?;
+    allow_test(&stored, &profile)?;
+    translate::test_ai(&profile).await
 }
 
 fn place_and_show(app: &tauri::AppHandle) {
@@ -1549,7 +1536,9 @@ pub fn run() {
             copy_text,
             explain_diff,
             test_ai_connection,
-            detect_ollama,
+            save_ai_profile,
+            delete_ai_profile,
+            list_ai_models,
             bar_pick,
             bar_hide,
             bar_layout,
@@ -1579,14 +1568,6 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn local_only_mode_forces_local_ai_for_polish_explanations() {
-        let mut settings = settings::Settings::default();
-        settings.local_only = true;
-        settings.ai_source = "deepseek".into();
-        assert_eq!(ai_source_for_settings(&settings), "ollama");
-    }
 
     #[test]
     fn default_clipboard_shortcut_is_ctrl_alt_shift_t() {

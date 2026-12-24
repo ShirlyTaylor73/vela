@@ -39,8 +39,8 @@ Get the installer for your platform from [GitHub Releases](https://github.com/Sh
 
 - **取词翻译**：选中文字，旁边出现小图标；点开直接显示翻译，在卡片顶部可以切换到释 / 润 / 读。小图标可以在设置里关闭，只用快捷键。
 - **四类操作**：翻译、解释（含词性/音标/例句）、润色（三档力度，逐词对比，可问「为什么这样改」）、朗读。
-- **机器翻译**：Google、MyMemory、DeepL、离线（OPUS-MT）。
-- **AI 翻译**：免费公共服务、DeepSeek、OpenAI、Moonshot Kimi、Google Gemini、Ollama（本机）。
+- **机器翻译**：Google、微软、DeepL、离线（OPUS-MT）。
+- **AI 翻译**：自带免费 AI（B 站 Index-Translate），不用配置。也可以添加自己的服务，支持 OpenAI 兼容、OpenAI Responses、Anthropic、Google Gemini 和 Ollama 五种接口，DeepSeek、Kimi、智谱、通义、OpenRouter 等都能接入，可以保存多套。
 - **对照显示**：并排对照 / AI 优先 / 机器翻译优先 / 自动，四档可切换。
 - **截图翻译**：框选屏幕区域，识别文字后翻译并盖回原位（Windows）。
 - **写回与撤销**：在可编辑的窗口里，可把译文替换回原文处，并支持撤销。
@@ -66,23 +66,21 @@ macOS 上 `Ctrl+Alt` 就是 `Control+Option`（⌃⌥）。Linux 的 Wayland 会
 | 服务 | 文字发往 | 是否需要 Key |
 | --- | --- | --- |
 | Google 机器翻译 | translate.googleapis.com | 否 |
-| MyMemory | api.mymemory.translated.net | 否 |
+| 微软机器翻译 | edge.microsoft.com | 否 |
 | DeepL | api.deepl.com | 是 |
-| 免费 AI | text.pollinations.ai | 否 |
-| DeepSeek | api.deepseek.com | 是 |
-| OpenAI | api.openai.com | 是 |
-| Moonshot Kimi | api.moonshot.cn | 是 |
-| Google Gemini | generativelanguage.googleapis.com | 是 |
-| Ollama | 本机 localhost:11434 | 否 |
+| 免费 AI | index-translate.bilibili.com | 否 |
+| 自己添加的 AI 服务 | 你填写的地址 | 看服务要求 |
+| Ollama | 你填写的地址，默认本机 localhost:11434 | 否 |
 | 离线翻译 | 本机（首次使用会从 Hugging Face 下载模型） | 否 |
 
-- **完全本地模式**：只使用离线翻译和 Ollama，不发送任何文字到外网。注意：离线模型第一次使用时需要联网下载一次，之后留在本机。
+- **完全本地模式**：只使用离线翻译和本机的 Ollama，不发送任何文字到外网。注意：离线模型第一次使用时需要联网下载一次，之后留在本机。
 - **API Key**：加密保存在本机，不写进设置文件，也不出现在日志里。Windows 用 DPAPI，macOS 用钥匙串，Linux 用 Secret Service（GNOME Keyring、KWallet）；系统没有可用的密钥环时会报错，不会改存明文。
 
 ## 已知限制
 
 - 程序没有正式的代码签名，首次打开会有系统警告。
-- 免费 AI 由第三方提供，同一网络一次只处理一个请求、两次至少间隔 45 秒、每天最多 100 次，所以连续使用时要排队。经常用 AI 建议在设置里填自己的 Key，或使用 Ollama。
+- 免费 AI 是 B 站公开的接口，官方没有说明限速、隐私条款和开放期限。敏感内容请用自己的服务、离线翻译或 Ollama。
+- Google 和微软机器翻译用的是免 Key 的网页接口，可能会失效或限速，换一个引擎即可。
 - 遇到不支持直接取词的软件，可以手动复制文字，再按 `Ctrl+Alt+Shift+T`。
 - Windows：以管理员权限运行的窗口里，普通权限的 Vela 无法发送复制按键，取不到词；可以给 Vela 管理员权限，或手动复制后翻译剪贴板。
 - macOS：更新后「辅助功能」授权可能失效，需要在列表里用「−」移除旧的 Vela 再重新打开；钥匙串也可能再次询问密码。

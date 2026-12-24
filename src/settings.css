@@ -76,7 +76,6 @@
 .row input:focus-visible,
 .engine-panel input:focus-visible,
 .engine-panel select:focus-visible,
-.add-item:focus-visible,
 .advanced-toggle:focus-visible {
   outline: 2px solid var(--ac);
   outline-offset: 1px;
@@ -160,9 +159,10 @@
   padding: 4px 0;
 }
 
-.addr {
-  font-size: 12px;
-  color: var(--mu);
+.engine-panel input,
+.engine-panel select {
+  width: 250px;
+  min-width: 0;
 }
 
 .key-actions {
@@ -205,28 +205,6 @@
 
 .link-btn.danger {
   color: var(--er, #c0392b);
-}
-
-/* 添加服务：预置列表 */
-.add-list {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  padding: 4px 0 8px;
-}
-
-.add-item {
-  padding: 5px 10px;
-  font-size: 13px;
-  color: var(--tx);
-  background: var(--cd);
-  border: 1px solid var(--ln);
-  border-radius: var(--radius-btn);
-  cursor: pointer;
-}
-
-.add-item:hover {
-  background: var(--hv);
 }
 
 /* 折叠的「高级」标题 */

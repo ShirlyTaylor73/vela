@@ -1,8 +1,9 @@
-import { createMemo, createSignal, onCleanup, onMount, Show } from "solid-js";
+import { createMemo, createSignal, For, onCleanup, onMount, Show } from "solid-js";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { IS_MAC, platform, refreshPlatform, watchPlatform } from "./platform";
+import { FREE_AI, MT_ENGINES, mtEngine } from "./services";
 import "./tokens.css";
 import "./App.css";
 
@@ -103,13 +104,6 @@ const POLISH_PRESETS = [
   },
 ];
 
-const AI_KEY_FLAGS = {
-  deepseek: "hasDeepseekKey",
-  openai: "hasOpenaiKey",
-  moonshot: "hasMoonshotKey",
-  gemini: "hasGeminiKey",
-};
-
 function App() {
   const [source, setSource] = createSignal("");
   const [mtText, setMtText] = createSignal("");
@@ -126,10 +120,7 @@ function App() {
   const [mtSource, setMtSource] = createSignal("google");
   const [aiSource, setAiSource] = createSignal("free");
   const [localOnly, setLocalOnly] = createSignal(false);
-  const [hasDeepseekKey, setHasDeepseekKey] = createSignal(false);
-  const [hasOpenaiKey, setHasOpenaiKey] = createSignal(false);
-  const [hasMoonshotKey, setHasMoonshotKey] = createSignal(false);
-  const [hasGeminiKey, setHasGeminiKey] = createSignal(false);
+  const [aiProfiles, setAiProfiles] = createSignal([]);
   const [direction, setDirection] = createSignal("auto");
   const [style, setStyle] = createSignal("none");
   const [mtNote, setMtNote] = createSignal("");
@@ -241,25 +232,12 @@ function App() {
     return run;
   }
 
-  function aiAvailable() {
-    const s = aiSource();
-    if (s === "free" || s === "ollama") return true;
-    const flag = AI_KEY_FLAGS[s];
-    if (!flag) return false;
-    return (
-      (s === "deepseek" && hasDeepseekKey()) ||
-      (s === "openai" && hasOpenaiKey()) ||
-      (s === "moonshot" && hasMoonshotKey()) ||
-      (s === "gemini" && hasGeminiKey())
-    );
-  }
-
   function resolveDisplayMode() {
     const dm = displayMode();
     if (dm === "ai-first") return "ai-first";
     if (dm === "mt-first") return "mt-first";
     if (dm === "compare") return "compare";
-    return aiAvailable() ? "ai-first" : "mt-first";
+    return "ai-first"; // auto：总有可用的 AI（至少有免费的）
   }
 
   async function requestSide(side, text, ticket) {
@@ -398,13 +376,6 @@ function App() {
       translateSide("ai", text);
     }
   }
-
-  // 免费 AI 同一网络两次请求至少隔 45 秒，等待时说明原因，免得像卡住。
-  const FreeQueueHint = () => (
-    <Show when={aiSource() === "free"}>
-      <div class="ai-generating">免费 AI 可能需要排队，最长约 1 分钟</div>
-    </Show>
-  );
 
   function swapResults() {
     setPrimary((p) => (p === "ai" ? "mt" : "ai"));
@@ -593,10 +564,7 @@ function App() {
         if (!edited.mtSource) setMtSource(settings.mtSource || "google");
         if (!edited.aiSource) setAiSource(settings.aiSource || "free");
         setLocalOnly(Boolean(settings.localOnly));
-        setHasDeepseekKey(Boolean(settings.hasDeepseekKey));
-        setHasOpenaiKey(Boolean(settings.hasOpenaiKey));
-        setHasMoonshotKey(Boolean(settings.hasMoonshotKey));
-        setHasGeminiKey(Boolean(settings.hasGeminiKey));
+        setAiProfiles(settings.aiProfiles || []);
         if (!edited.style) setStyle(settings.style || "none");
         setDisplayMode(settings.displayMode || "compare");
       })
@@ -609,6 +577,7 @@ function App() {
     listen("translation-engines-changed", (event) => {
       const settings = event.payload || {};
       if (typeof settings.localOnly === "boolean") setLocalOnly(settings.localOnly);
+      if (settings.aiProfiles) setAiProfiles(settings.aiProfiles);
       if (settings.mtSource) {
         edited.mtSource = true;
         setMtSource(settings.mtSource);
@@ -731,33 +700,12 @@ function App() {
   }
 
   function mtEngineLabel() {
-    switch (mtService()) {
-      case "mymemory":
-        return "MyMemory";
-      case "offline":
-        return "离线";
-      case "google":
-        return "Google";
-      default:
-        return "机器翻译";
-    }
+    return mtEngine(mtService() || mtSource())?.label || "";
   }
 
   function aiEngineLabel() {
-    switch (aiService() || aiSource()) {
-      case "deepseek":
-        return "DeepSeek";
-      case "openai":
-        return "OpenAI";
-      case "moonshot":
-        return "Moonshot";
-      case "gemini":
-        return "Gemini";
-      case "ollama":
-        return "Ollama";
-      default:
-        return "免费";
-    }
+    const id = aiService() || aiSource();
+    return aiProfiles().find((profile) => profile.id === id)?.name || "免费";
   }
 
   function styleLabel() {
@@ -949,7 +897,6 @@ function App() {
               </div>
               <Show when={aiStatus() === "loading" && !aiText()}>
                 <div class="skeleton"><div class="sk" /></div>
-                <FreeQueueHint />
               </Show>
               <Show when={aiText()}>
                 <div class="result-text">{aiText()}</div>
@@ -966,7 +913,6 @@ function App() {
               <div class="result-label">{aiLabel()}</div>
               <Show when={aiStatus() === "loading" && !aiText()}>
                 <div class="skeleton"><div class="sk" /><div class="sk" /></div>
-                <FreeQueueHint />
               </Show>
               <Show when={aiText()}>
                 <div class="result-text">{aiText()}</div>
@@ -982,7 +928,6 @@ function App() {
               </Show>
               <Show when={aiGenerating()}>
                 <div class="ai-generating">AI 生成中…</div>
-                <FreeQueueHint />
               </Show>
               <Show when={aiError()}>
                 <div class="ai-error-note">{aiError()}</div>
@@ -1047,7 +992,6 @@ function App() {
           <div class="result-label">AI · {aiEngineLabel()}</div>
           <Show when={aiStatus() === "loading" && !aiText()}>
             <div class="skeleton"><div class="sk" /><div class="sk" /></div>
-            <FreeQueueHint />
           </Show>
           <Show when={mode() === "polish" && aiText()}>
             <div class="diff-view">
@@ -1118,9 +1062,7 @@ function App() {
                 value={mtSource()}
                 onChange={(e) => onSetting("mtSource", () => setMtSource(e.currentTarget.value))}
               >
-                <option value="google">Google</option>
-                <option value="mymemory">MyMemory</option>
-                <option value="offline">离线</option>
+                <For each={MT_ENGINES}>{(engine) => <option value={engine.id}>{engine.label}</option>}</For>
               </select>
             </label>
             <label class="opt-row">
@@ -1137,13 +1079,12 @@ function App() {
           </Show>
           <label class="opt-row">
             <span>AI 引擎</span>
-            <select disabled={localOnly()} value={aiSource()} onChange={(e) => onSetting("aiSource", () => setAiSource(e.currentTarget.value))}>
-              <option value="free">免费</option>
-              <option value="deepseek">DeepSeek</option>
-              <option value="openai">OpenAI</option>
-              <option value="moonshot">Moonshot</option>
-              <option value="gemini">Gemini</option>
-              <option value="ollama">Ollama</option>
+            <select disabled={localOnly()} onChange={(e) => onSetting("aiSource", () => setAiSource(e.currentTarget.value))}>
+              {/* 列表会整体更新，所以选中状态写在选项上，不写在 select 上 */}
+              <option value={FREE_AI} selected={aiSource() === FREE_AI}>免费</option>
+              <For each={aiProfiles()}>
+                {(p) => <option value={p.id} selected={aiSource() === p.id}>{p.name}</option>}
+              </For>
             </select>
           </label>
         </div>

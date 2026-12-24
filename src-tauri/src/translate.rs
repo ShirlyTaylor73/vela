@@ -1,36 +1,13 @@
 //! Machine-translation and AI adapters. The window stacks the two results.
 //! Translation text is not stored.
 
-use std::cmp::Reverse;
-use std::future::Future;
 use std::path::Path;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::LazyLock;
 use std::time::Duration;
 
 use async_trait::async_trait;
-use futures_util::{Stream, StreamExt};
-use tokio::sync::{watch, Mutex, MutexGuard};
 
-static AI_GEN: AtomicU64 = AtomicU64::new(1);
-static CANCEL_TX: LazyLock<watch::Sender<u64>> = LazyLock::new(|| watch::channel(1).0);
-
-const CANCELLED: &str = "cancelled";
-
-const FREE_URL: &str = "https://text.pollinations.ai/openai";
-/// The free service answers one request at a time per network, at least 45
-/// seconds apart, and may stay busy for minutes after a dropped connection. So
-/// its requests queue here, and a cancelled one is read to the end in the
-/// background instead of being dropped.
-static FREE_SLOT: Mutex<()> = Mutex::const_new(());
-type Slot = Option<MutexGuard<'static, ()>>;
-
-static HTTP_CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
-    reqwest::Client::builder()
-        .user_agent("Mozilla/5.0 Vela")
-        .build()
-        .expect("reqwest client")
-});
+use crate::ai::{self, Profile, CANCELLED};
+use crate::http;
 
 pub struct TranslateRequest<'a> {
     pub text: &'a str,
@@ -76,45 +53,35 @@ impl Translator for GoogleGtx {
     }
 }
 
-pub struct MyMemory;
+/// The endpoint behind the translation built into Microsoft Edge.
+pub struct Microsoft;
 
 #[async_trait]
-impl Translator for MyMemory {
+impl Translator for Microsoft {
     fn id(&self) -> &'static str {
-        "mymemory"
+        "microsoft"
     }
 
     async fn translate(&self, req: TranslateRequest<'_>) -> Result<String, String> {
         let _ = req.style;
-        let source = if req.target == "en" { "zh-CN" } else { "en" };
-        let url = format!(
-            "https://api.mymemory.translated.net/get?q={}&langpair={source}|{}",
-            urlencoding::encode(req.text),
-            req.target
-        );
-        let body: serde_json::Value = http_get_json(&url, Duration::from_millis(6000)).await?;
+        let target = if req.target == "zh-CN" { "zh-Hans" } else { req.target };
+        let request = http::CLIENT
+            .post(format!(
+                "https://edge.microsoft.com/translate/translatetext?from=&to={target}&isEnterpriseClient=false"
+            ))
+            .json(&[req.text])
+            .timeout(Duration::from_secs(12));
+        let body = send_json(request, &[]).await?;
         let text = body
-            .get("responseData")
-            .and_then(|v| v.get("translatedText"))
-            .and_then(|v| v.as_str())
+            .pointer("/0/translations/0/text")
+            .and_then(|value| value.as_str())
             .unwrap_or("")
-            .trim()
-            .to_string();
+            .trim();
         if text.is_empty() {
-            return Err("MyMemory 没有返回译文。".into());
+            return Err("没有返回译文。".into());
         }
-        Ok(text)
+        Ok(text.to_string())
     }
-}
-
-pub struct ProviderKeys {
-    pub deepl: String,
-    pub deepseek: String,
-    pub openai: String,
-    pub moonshot: String,
-    pub gemini: String,
-    /// 本机 Ollama 选用的模型名（非 Key）。为空时取第一个已安装模型。
-    pub ollama_model: String,
 }
 
 pub struct CompareTranslation {
@@ -132,220 +99,21 @@ struct Column {
     error: String,
 }
 
-/// A preset for an OpenAI-compatible chat endpoint. Most cloud providers share
-/// this wire format; a new provider is usually just one more entry here.
-struct OpenAiPreset {
-    url: &'static str,
-    model: &'static str,
-    empty_error: &'static str,
-    needs_key: bool,
-}
-
-fn openai_preset(source: &str) -> Option<OpenAiPreset> {
-    Some(match source {
-        "free" => OpenAiPreset {
-            url: FREE_URL,
-            model: "openai",
-            empty_error: "AI 没有返回内容。",
-            needs_key: false,
-        },
-        "deepseek" => OpenAiPreset {
-            url: "https://api.deepseek.com/chat/completions",
-            model: "deepseek-flash",
-            empty_error: "DeepSeek 没有返回内容。",
-            needs_key: true,
-        },
-        "openai" => OpenAiPreset {
-            url: "https://api.openai.com/v1/chat/completions",
-            model: "gpt-4o-mini",
-            empty_error: "OpenAI 没有返回内容。",
-            needs_key: true,
-        },
-        "moonshot" => OpenAiPreset {
-            url: "https://api.moonshot.cn/v1/chat/completions",
-            model: "moonshot-v1-8k",
-            empty_error: "Moonshot 没有返回内容。",
-            needs_key: true,
-        },
-        "gemini" => OpenAiPreset {
-            url: "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
-            model: "gemini-2.0-flash",
-            empty_error: "Gemini 没有返回内容。",
-            needs_key: true,
-        },
-        "ollama" => OpenAiPreset {
-            url: "http://localhost:11434/v1/chat/completions",
-            model: "llama3",
-            empty_error: "Ollama 没有返回内容。",
-            needs_key: false,
-        },
-        _ => return None,
-    })
-}
-
-fn provider_key<'a>(source: &str, keys: &'a ProviderKeys) -> Option<&'a str> {
-    match source {
-        "openai" => Some(&keys.openai),
-        "moonshot" => Some(&keys.moonshot),
-        "gemini" => Some(&keys.gemini),
-        "deepseek" => Some(&keys.deepseek),
-        _ => None,
-    }
-}
-
-fn provider_label(source: &str) -> &'static str {
-    match source {
-        "openai" => "OpenAI",
-        "moonshot" => "Moonshot",
-        "gemini" => "Gemini",
-        "deepseek" => "DeepSeek",
-        "ollama" => "Ollama",
-        "free" => "免费模型",
-        "deepl" => "DeepL",
-        _ => "AI",
-    }
-}
-
-/// Run a prompt through an OpenAI-compatible provider preset.
-async fn chat_with_preset(
-    source: &str,
-    prompt: &str,
-    keys: &ProviderKeys,
-    on_chunk: &(dyn Fn(String) + Send + Sync),
-    stream: bool,
-) -> Result<String, String> {
-    let preset =
-        openai_preset(source).ok_or_else(|| "当前引擎不支持这个操作。".to_string())?;
-    let key = provider_key(source, keys);
-    if preset.needs_key && key.map(|k| k.is_empty()).unwrap_or(true) {
-        return Err(format!(
-            "还没有 {} API Key。Key 只保存在本机。",
-            provider_label(source)
-        ));
-    }
-    // Ollama 的模型名由用户选择，而不是预置默认值；未选择时取第一个已安装模型。
-    let model: String;
-    if source == "ollama" {
-        model = if !keys.ollama_model.trim().is_empty() {
-            keys.ollama_model.trim().to_string()
-        } else {
-            let models = detect_ollama().await?;
-            models
-                .into_iter()
-                .next()
-                .ok_or_else(|| "Ollama 已连接，但还没有任何模型。请先 `ollama pull` 拉取。".to_string())?
-        };
-    } else {
-        model = preset.model.to_string();
-    }
-    chat_translation(
-        preset.url,
-        &model,
-        prompt,
-        key,
-        preset.empty_error,
-        on_chunk,
-        stream,
-    )
-    .await
-}
-
-/// Pick an override key if one was supplied, otherwise the stored key.
-fn pick_key<'a>(override_key: &'a str, stored: &'a str) -> &'a str {
-    if override_key.is_empty() {
-        stored
-    } else {
-        override_key
-    }
-}
-
-/// Test a provider connection with a minimal request. `override_key` lets the
-/// settings page test a freshly-typed key before it is saved. Returns a short
-/// success message (with latency) or a user-facing error.
-pub async fn test_connection(
-    source: &str,
-    override_key: &str,
-    keys: &ProviderKeys,
-) -> Result<String, String> {
+/// Check a saved service with a minimal request. Returns a short success
+/// message (with latency) or a user-facing error.
+pub async fn test_ai(profile: &Profile) -> Result<String, String> {
     let started = std::time::Instant::now();
-    let ms = || started.elapsed().as_millis();
-
-    if source == "ollama" {
-        let models = detect_ollama().await?;
-        if models.is_empty() {
-            return Err("Ollama 已连接，但还没有任何模型。".into());
-        }
-        return Ok(format!("✓ 已连接 Ollama · {} 个模型 · {} ms", models.len(), ms()));
-    }
-
-    if source == "deepl" {
-        let key = pick_key(override_key, &keys.deepl);
-        if key.is_empty() {
-            return Err("还没有 DeepL API Key。Key 只保存在本机。".into());
-        }
-        let col = deepl_column("Hello", "zh-CN", key, None).await;
-        if col.error.is_empty() {
-            return Ok(format!("✓ 连接成功 · {} ms", ms()));
-        }
-        return Err(col.error);
-    }
-
-    let preset =
-        openai_preset(source).ok_or_else(|| "未知引擎。".to_string())?;
-    let key = match source {
-        "openai" => pick_key(override_key, &keys.openai),
-        "moonshot" => pick_key(override_key, &keys.moonshot),
-        "gemini" => pick_key(override_key, &keys.gemini),
-        "deepseek" => pick_key(override_key, &keys.deepseek),
-        _ => "",
-    };
-    if preset.needs_key && key.is_empty() {
-        return Err(format!("还没有 {} API Key。Key 只保存在本机。", provider_label(source)));
-    }
-    let key_ref = if key.is_empty() { None } else { Some(key) };
-    let result = chat_translation(
-        preset.url,
-        preset.model,
-        "Reply with the single word: OK",
-        key_ref,
-        preset.empty_error,
-        &|_| {},
-        false,
-    )
-    .await;
-    match result {
-        Ok(_) => Ok(format!("✓ 连接成功 · {} ms", ms())),
-        Err(err) => Err(redact(err, &[override_key, key])),
-    }
+    ai::chat(profile, "Reply with the single word: OK", &|_| {}).await?;
+    Ok(format!("✓ 连接成功 · {} ms", started.elapsed().as_millis()))
 }
 
-/// List the models currently available from a running local Ollama instance.
-pub async fn detect_ollama() -> Result<Vec<String>, String> {
-    let response = HTTP_CLIENT
-        .get("http://localhost:11434/api/tags")
-        .timeout(Duration::from_secs(3))
-        .send()
-        .await
-        .map_err(|_| "未检测到 Ollama。请确认已安装并运行，或访问 https://ollama.com。".to_string())?;
-    if !response.status().is_success() {
-        return Err("Ollama 返回了错误状态。".into());
+pub async fn test_deepl(key: &str) -> Result<String, String> {
+    let started = std::time::Instant::now();
+    let column = deepl_column("Hello", "zh-CN", key, None).await;
+    if !column.error.is_empty() {
+        return Err(column.error);
     }
-    let body: serde_json::Value = response.json().await.map_err(|err| err.to_string())?;
-    let models = body
-        .get("models")
-        .and_then(|m| m.as_array())
-        .map(|arr| {
-            arr.iter()
-                .filter_map(|m| m.get("name").and_then(|n| n.as_str()).map(String::from))
-                .collect::<Vec<_>>()
-        })
-        .unwrap_or_default();
-    Ok(models)
-}
-
-pub fn cancel_ai() {
-    let next = AI_GEN.fetch_add(1, Ordering::SeqCst) + 1;
-    let _ = CANCEL_TX.send(next);
+    Ok(format!("✓ 连接成功 · {} ms", started.elapsed().as_millis()))
 }
 
 /// 集中处理翻译方向：手动指定 > 按母语自动。
@@ -406,38 +174,36 @@ pub async fn translate_compare(
     text: &str,
     target: &str,
     mt_source: &str,
-    ai_source: &str,
+    ai: &Profile,
     style: Option<&str>,
     mode: &str,
     polish_level: &str,
     polish_instruction: &str,
     native: &str,
-    keys: &ProviderKeys,
+    deepl_key: &str,
     model_dir: &Path,
 ) -> CompareTranslation {
     let (mt, ai) = tokio::join!(
-        mt_column(text, target, mt_source, model_dir, &keys.deepl, &|_| {}),
+        mt_column(text, target, mt_source, model_dir, deepl_key, &|_| {}),
         ai_column(
             text,
             target,
-            ai_source,
+            ai,
             style,
             mode,
             polish_level,
             polish_instruction,
             native,
-            keys,
             &|_| {},
         ),
     );
-    let secrets = [keys.deepl.as_str(), keys.deepseek.as_str()];
     CompareTranslation {
         mt_text: mt.text,
         mt_service: mt.service,
-        mt_error: redact(mt.error, &secrets),
+        mt_error: mt.error,
         ai_text: ai.text,
         ai_service: ai.service,
-        ai_error: redact(ai.error, &secrets),
+        ai_error: ai.error,
     }
 }
 
@@ -456,35 +222,27 @@ pub async fn translate_mt(
 pub async fn translate_ai(
     text: &str,
     target: &str,
-    source: &str,
+    ai: &Profile,
     style: Option<&str>,
     mode: &str,
     polish_level: &str,
     polish_instruction: &str,
     native: &str,
-    keys: &ProviderKeys,
     on_chunk: &(dyn Fn(String) + Send + Sync),
 ) -> (String, String, String) {
-    cancel_ai();
     let column = ai_column(
         text,
         target,
-        source,
+        ai,
         style,
         mode,
         polish_level,
         polish_instruction,
         native,
-        keys,
         on_chunk,
     )
     .await;
-    let secrets = [keys.deepl.as_str(), keys.deepseek.as_str()];
-    (
-        column.text,
-        column.service,
-        redact(column.error, &secrets),
-    )
+    (column.text, column.service, column.error)
 }
 
 fn normalize_for_translation(text: &str) -> String {
@@ -502,7 +260,7 @@ async fn mt_column(
     let text = normalize_for_translation(text);
     match source {
         "google" => google_column(&text, target).await,
-        "mymemory" => mymemory_column(&text, target).await,
+        "microsoft" => microsoft_column(&text, target).await,
         "offline" => offline_column(&text, target, model_dir, on_status).await,
         "deepl" => deepl_column(&text, target, deepl_key, None).await,
         _ => failed("不认识的翻译源。"),
@@ -526,14 +284,18 @@ async fn google_column(
 
 async fn deepl_column(text: &str, target: &str, key: &str, style: Option<&str>) -> Column {
     if key.is_empty() {
-        return failed("还没有 DeepL API Key。Key 只保存在本机。");
+        return failed("还没有 DeepL API Key，请在设置里填写。Key 只保存在本机。");
     }
     let url = if key.ends_with(":fx") {
         "https://api-free.deepl.com/v2/translate"
     } else {
         "https://api.deepl.com/v2/translate"
     };
-    let target_lang = if target == "en" { "EN" } else { "ZH" };
+    let target_lang = match target {
+        "en" => "EN",
+        "ja" => "JA",
+        _ => "ZH",
+    };
     let mut payload = serde_json::json!({
         "text": [text],
         "target_lang": target_lang,
@@ -549,7 +311,7 @@ async fn deepl_column(text: &str, target: &str, key: &str, style: Option<&str>) 
             _ => {}
         }
     }
-    let request = HTTP_CLIENT
+    let request = http::CLIENT
         .post(url)
         .header("Authorization", format!("DeepL-Auth-Key {key}"))
         .json(&payload)
@@ -570,13 +332,16 @@ async fn deepl_column(text: &str, target: &str, key: &str, style: Option<&str>) 
     from_result(parsed, "deepl")
 }
 
-async fn mymemory_column(text: &str, target: &str) -> Column {
+async fn microsoft_column(text: &str, target: &str) -> Column {
     let req = TranslateRequest {
         text,
         target,
         style: None,
     };
-    from_result(MyMemory.translate(req).await, "mymemory")
+    match Microsoft.translate(req).await {
+        Ok(translated) => ready(translated, "microsoft"),
+        Err(err) => failed(format!("微软翻译失败：{err}")),
+    }
 }
 
 async fn offline_column(
@@ -595,13 +360,12 @@ async fn offline_column(
 async fn ai_column(
     text: &str,
     target: &str,
-    source: &str,
+    ai: &Profile,
     style: Option<&str>,
     mode: &str,
     polish_level: &str,
     polish_instruction: &str,
     native: &str,
-    keys: &ProviderKeys,
     on_chunk: &(dyn Fn(String) + Send + Sync),
 ) -> Column {
     // Protect URLs, @mentions, code, placeholders and emoji so the model leaves
@@ -627,50 +391,28 @@ async fn ai_column(
         on_chunk(out);
     };
 
-    let mut column = match source {
-        "deepl" if mode == "translate" => {
-            deepl_column(effective, target, &keys.deepl, style).await
-        }
-        "deepl" => failed("DeepL 只能翻译，不能解释或润色。请改用其他引擎。"),
-        s => {
-            let prompt = ai_prompt(
-                mode,
-                effective,
-                target,
-                style,
-                polish_level,
-                polish_instruction,
-                native,
-            );
-            match chat_with_preset(s, &prompt, keys, &wrapped_chunk, true).await {
-                Ok(text) => ready(text, s),
-                Err(err) if err == CANCELLED => Column {
-                    text: String::new(),
-                    service: CANCELLED.into(),
-                    error: String::new(),
-                },
-                Err(err) => failed(err),
-            }
-        }
-    };
+    let prompt = ai_prompt(
+        mode,
+        effective,
+        target,
+        style,
+        polish_level,
+        polish_instruction,
+        native,
+    );
+    let mut column = from_result(ai::chat(ai, &prompt, &wrapped_chunk).await, &ai.id);
 
     // Translate mode: if the model returned text in the source language (a
     // rewrite instead of a translation), retry once with a strict prompt that
     // names the target language explicitly.
-    if mode == "translate"
-        && !column.text.is_empty()
-        && openai_preset(source).is_some()
-    {
+    if mode == "translate" && !column.text.is_empty() {
         let src_lang = crate::suggest::detect_lang(text);
         let out_lang = crate::suggest::detect_lang(&column.text);
         let same_language = src_lang != crate::suggest::Lang::Other && out_lang == src_lang;
         if same_language {
             let strict = strict_translation_prompt(text, target);
-            if let Ok(new_text) = chat_with_preset(source, &strict, keys, &wrapped_chunk, true).await
-            {
-                if !new_text.is_empty() {
-                    column.text = new_text;
-                }
+            if let Ok(new_text) = ai::chat(ai, &strict, &wrapped_chunk).await {
+                column.text = new_text;
             }
         }
     }
@@ -791,194 +533,14 @@ fn explain_diff_prompt(original: &str, polished: &str, native: &str) -> String {
     )
 }
 
-/// Explain what changed in a polish, using the selected AI engine. Non-streaming.
+/// Explain what changed in a polish, using the selected AI service.
 pub async fn explain_diff(
     original: &str,
     polished: &str,
-    source: &str,
-    keys: &ProviderKeys,
+    ai: &Profile,
     native: &str,
 ) -> Result<String, String> {
-    let prompt = explain_diff_prompt(original, polished, native);
-    if openai_preset(source).is_none() {
-        return Err("当前引擎不支持解释改动。请改用其他引擎。".into());
-    }
-    chat_with_preset(source, &prompt, keys, &|_| {}, false).await
-}
-
-async fn chat_translation(
-    url: &str,
-    model: &str,
-    prompt: &str,
-    bearer: Option<&str>,
-    empty_error: &str,
-    on_chunk: &(dyn Fn(String) + Send + Sync),
-    stream: bool,
-) -> Result<String, String> {
-    cancel_ai();
-    let epoch = AI_GEN.load(Ordering::SeqCst);
-    let mut cancel_rx = CANCEL_TX.subscribe();
-    let payload = serde_json::json!({
-        "model": model,
-        "stream": stream,
-        "messages": [{ "role": "user", "content": prompt }]
-    });
-    // 本机 Ollama 是 CPU/GPU 推理，冷启动可能很慢，超时放宽到 5 分钟；
-    // 免费服务会把流式请求挂起到下一个名额（最长约 45 秒）；其他云端服务 45 秒足够。
-    let timeout = if url == FREE_URL {
-        Duration::from_secs(150)
-    } else if url.starts_with("http://localhost:11434") || url.starts_with("http://127.0.0.1:11434") {
-        Duration::from_secs(300)
-    } else {
-        Duration::from_secs(45)
-    };
-    let mut request = HTTP_CLIENT
-        .post(url)
-        .json(&payload)
-        .timeout(timeout);
-    if let Some(key) = bearer {
-        request = request.header("Authorization", format!("Bearer {key}"));
-    }
-    let secrets: Vec<&str> = bearer.into_iter().collect();
-    let slot: Slot = if url == FREE_URL {
-        tokio::select! {
-            _ = cancel_rx.changed() => return Err(CANCELLED.into()),
-            slot = FREE_SLOT.lock() => Some(slot),
-        }
-    } else {
-        None
-    };
-    let mut sending = Box::pin(request.send());
-    let response = tokio::select! {
-        _ = cancel_rx.changed() => {
-            finish_in_background(slot, async move {
-                if let Ok(response) = sending.await {
-                    drain(response.bytes_stream()).await;
-                }
-            });
-            return Err(CANCELLED.into());
-        }
-        response = &mut sending => response.map_err(|err| redact(err.to_string(), &secrets))?,
-    };
-    if AI_GEN.load(Ordering::SeqCst) != epoch {
-        finish_in_background(slot, drain(response.bytes_stream()));
-        return Err(CANCELLED.into());
-    }
-    let status = response.status();
-    if slot.is_some() && matches!(status.as_u16(), 402 | 429) {
-        return Err(FREE_BUSY.into());
-    }
-    if !status.is_success() {
-        let body = read_error_body(response).await;
-        return Err(http_error(status, &body, &secrets));
-    }
-    if !stream {
-        let body: serde_json::Value = response.json().await.map_err(|err| err.to_string())?;
-        let translated = body
-            .pointer("/choices/0/message/content")
-            .and_then(|value| value.as_str())
-            .map(model_output)
-            .unwrap_or_default();
-        if translated.is_empty() {
-            return Err(empty_error.to_string());
-        }
-        on_chunk(translated.clone());
-        return Ok(translated);
-    }
-    let mut stream = response.bytes_stream();
-    let mut pending = String::new();
-    let mut acc = String::new();
-    loop {
-        if AI_GEN.load(Ordering::SeqCst) != epoch {
-            finish_in_background(slot, drain(stream));
-            return Err(CANCELLED.into());
-        }
-        let item = tokio::select! {
-            changed = cancel_rx.changed() => {
-                if changed.is_err() || AI_GEN.load(Ordering::SeqCst) != epoch {
-                    finish_in_background(slot, drain(stream));
-                    return Err(CANCELLED.into());
-                }
-                continue;
-            }
-            item = stream.next() => item,
-        };
-        let Some(item) = item else { break };
-        let bytes = item.map_err(|err| redact(err.to_string(), &secrets))?;
-        pending.push_str(&String::from_utf8_lossy(&bytes));
-        absorb_sse(&mut pending, &mut acc, on_chunk);
-    }
-    if acc.is_empty() {
-        if let Ok(body) = serde_json::from_str::<serde_json::Value>(pending.trim()) {
-            acc = body
-                .pointer("/choices/0/message/content")
-                .and_then(|value| value.as_str())
-                .map(model_output)
-                .unwrap_or_default();
-            if !acc.is_empty() {
-                on_chunk(acc.clone());
-            }
-        }
-    }
-    let translated = model_output(&acc);
-    if translated.is_empty() {
-        Err(empty_error.to_string())
-    } else {
-        Ok(translated)
-    }
-}
-
-const FREE_BUSY: &str = "免费 AI 正忙：同一网络一次只能处理一个请求，两次至少间隔 45 秒，每天最多 100 次。请稍后再试，或在设置里换用其他 AI 引擎。";
-
-/// Let a cancelled request to the free service run to its end, keeping its slot
-/// until then. Requests to other services (no slot) are simply dropped.
-fn finish_in_background(slot: Slot, rest: impl Future<Output = ()> + Send + 'static) {
-    if let Some(slot) = slot {
-        tokio::spawn(async move {
-            rest.await;
-            drop(slot);
-        });
-    }
-}
-
-/// Read a response to its end and discard it.
-async fn drain<T, E>(stream: impl Stream<Item = Result<T, E>>) {
-    let mut stream = std::pin::pin!(stream);
-    while let Some(Ok(_)) = stream.next().await {}
-}
-
-fn absorb_sse(pending: &mut String, acc: &mut String, on_chunk: &(dyn Fn(String) + Send + Sync)) {
-    while let Some(split) = pending.find("\n\n") {
-        let block = pending[..split].to_string();
-        pending.replace_range(..split + 2, "");
-        for line in block.lines() {
-            let Some(data) = line.trim().strip_prefix("data:") else {
-                continue;
-            };
-            let data = data.trim();
-            if data.is_empty() || data == "[DONE]" {
-                continue;
-            }
-            let Ok(json) = serde_json::from_str::<serde_json::Value>(data) else {
-                continue;
-            };
-            let piece = json
-                .pointer("/choices/0/delta/content")
-                .and_then(|value| value.as_str())
-                .or_else(|| {
-                    json.pointer("/choices/0/message/content")
-                        .and_then(|value| value.as_str())
-                });
-            if let Some(piece) = piece {
-                acc.push_str(piece);
-                on_chunk(acc.clone());
-            }
-        }
-    }
-}
-
-fn model_output(raw: &str) -> String {
-    raw.trim().trim_matches('"').trim().to_string()
+    ai::chat(ai, &explain_diff_prompt(original, polished, native), &|_| {}).await
 }
 
 fn ready(text: String, service: &str) -> Column {
@@ -1105,183 +667,23 @@ mod tests {
         assert!(prompt.contains("润色后"));
         assert!(prompt.contains("为什么"));
     }
-
-    #[test]
-    fn sse_chunks_accumulate() {
-        use std::sync::Mutex;
-        let mut pending = "data: {\"choices\":[{\"delta\":{\"content\":\"He\"}}]}\n\n".to_string();
-        let mut acc = String::new();
-        let seen = Mutex::new(String::new());
-        absorb_sse(&mut pending, &mut acc, &|text| {
-            *seen.lock().unwrap() = text;
-        });
-        assert_eq!(acc, "He");
-        assert_eq!(seen.lock().unwrap().as_str(), "He");
-    }
-
-    #[tokio::test]
-    async fn a_cancelled_free_request_keeps_its_slot_until_it_ends() {
-        let (tx, rx) = tokio::sync::oneshot::channel::<()>();
-        let slot = FREE_SLOT.lock().await;
-        finish_in_background(Some(slot), async move {
-            let _ = rx.await;
-        });
-        let next = tokio::time::timeout(Duration::from_millis(50), FREE_SLOT.lock()).await;
-        assert!(next.is_err(), "the next request must wait");
-        tx.send(()).unwrap();
-        let next = tokio::time::timeout(Duration::from_secs(1), FREE_SLOT.lock()).await;
-        assert!(next.is_ok(), "the slot is free again");
-    }
-
-    #[test]
-    fn deepseek_uses_a_saved_key_without_a_master_password() {
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap();
-        let keys = ProviderKeys {
-            deepl: String::new(),
-            deepseek: String::new(),
-            openai: String::new(),
-            moonshot: String::new(),
-            gemini: String::new(),
-            ollama_model: String::new(),
-        };
-        let (_text, _service, error) = runtime.block_on(translate_ai(
-            "你好",
-            "en",
-            "deepseek",
-            None,
-            "translate",
-            "standard",
-            "",
-            "zh",
-            &keys,
-            &|_| {},
-        ));
-        assert!(error.contains("还没有 DeepSeek API Key"), "{error}");
-
-        let keys = ProviderKeys {
-            deepl: String::new(),
-            deepseek: "sk-test-value".into(),
-            openai: String::new(),
-            moonshot: String::new(),
-            gemini: String::new(),
-            ollama_model: String::new(),
-        };
-        let (_text, _service, error) = runtime.block_on(translate_ai(
-            "你好",
-            "en",
-            "deepseek",
-            None,
-            "translate",
-            "standard",
-            "",
-            "zh",
-            &keys,
-            &|_| {},
-        ));
-        assert!(!error.contains("还没有 DeepSeek API Key"), "{error}");
-        assert!(!error.contains("主密码"), "{error}");
-    }
 }
 
 async fn http_get_json(url: &str, timeout: Duration) -> Result<serde_json::Value, String> {
-    let response = HTTP_CLIENT
-        .get(url)
-        .timeout(timeout)
-        .send()
-        .await
-        .map_err(|err| err.to_string())?;
-    let status = response.status();
-    if !status.is_success() {
-        let body = read_error_body(response).await;
-        return Err(http_error(status, &body, &[]));
-    }
-    response.json().await.map_err(|err| err.to_string())
+    send_json(http::CLIENT.get(url).timeout(timeout), &[]).await
 }
 
 async fn send_json(
     request: reqwest::RequestBuilder,
     secrets: &[&str],
 ) -> Result<serde_json::Value, String> {
-    let response = match request.send().await {
-        Ok(response) => response,
-        Err(err) => return Err(redact(err.to_string(), secrets)),
-    };
-    let status = response.status();
-    if !status.is_success() {
-        let body = read_error_body(response).await;
-        return Err(http_error(status, &body, secrets));
-    }
-    match response.json().await {
-        Ok(value) => Ok(value),
-        Err(err) => Err(redact(err.to_string(), secrets)),
-    }
-}
-
-async fn read_error_body(response: reqwest::Response) -> String {
-    let bytes = match response.bytes().await {
-        Ok(bytes) => bytes,
-        Err(_) => return String::new(),
-    };
-    let end = bytes.len().min(8 * 1024);
-    String::from_utf8_lossy(&bytes[..end]).into_owned()
-}
-
-fn http_error(status: reqwest::StatusCode, body: &str, secrets: &[&str]) -> String {
-    let snippet = truncate_chars(&redact(body.to_string(), secrets), 180);
-    if snippet.is_empty() {
-        format!("HTTP {status}")
-    } else {
-        format!("HTTP {status} {snippet}")
-    }
-}
-
-fn truncate_chars(text: &str, max_chars: usize) -> String {
-    let mut flattened = String::new();
-    for ch in text.chars() {
-        if ch.is_control() {
-            if !flattened.ends_with(' ') {
-                flattened.push(' ');
-            }
-        } else {
-            flattened.push(ch);
-        }
-    }
-    let trimmed = flattened.trim();
-    let mut end = trimmed.len();
-    for (count, (idx, _)) in trimmed.char_indices().enumerate() {
-        if count == max_chars {
-            end = idx;
-            break;
-        }
-    }
-    trimmed[..end].trim().to_string()
-}
-
-fn redact(message: String, secrets: &[&str]) -> String {
-    if message.is_empty() {
-        return message;
-    }
-    let mut needles = Vec::new();
-    for secret in secrets {
-        if secret.is_empty() {
-            continue;
-        }
-        needles.push((*secret).to_string());
-        let encoded = urlencoding::encode(secret);
-        if encoded.as_ref() != *secret {
-            needles.push(encoded.into_owned());
-        }
-    }
-    needles.sort_by_key(|needle| Reverse(needle.len()));
-    needles.dedup();
-    let mut out = message;
-    for needle in &needles {
-        if !needle.is_empty() && out.contains(needle) {
-            out = out.replace(needle, "[redacted]");
-        }
-    }
-    out
+    let response = request
+        .send()
+        .await
+        .map_err(|err| http::send_error(err, secrets))?;
+    http::check(response, secrets)
+        .await?
+        .json()
+        .await
+        .map_err(|err| http::send_error(err, secrets))
 }

@@ -21,11 +21,14 @@
 
 ## 3. 翻译引擎路由（真实 Windows 手动；需要联网服务）
 
-- [ ] 选择 Google，成功响应时结果标签显示 Google；选择 MyMemory，成功响应时显示 MyMemory。
-- [ ] 选择 Google 后临时阻断 Google 域名但允许 MyMemory：应显示 Google 请求错误，且不得向 MyMemory 或离线引擎回退。
-- [ ] 选择 MyMemory 后临时阻断 MyMemory：应显示 MyMemory 请求错误，不得显示 Google。
+- [ ] 选择 Google，成功响应时结果标签显示 Google；选择微软，成功响应时显示微软。
+- [ ] 选择 Google 后临时阻断 Google 域名但允许微软：应显示 Google 请求错误，且不得向微软或离线引擎回退。
+- [ ] 选择微软后临时阻断 edge.microsoft.com：应显示微软请求错误，不得显示 Google。
+- [ ] 免费 AI 不做任何配置即可译、释、润，中文润色后仍是中文。
+- [ ] 用自己的 Key 各添加一套 OpenAI 兼容、Responses、Anthropic、Gemini 服务：获取模型列表、保存并测试通过后自动切换，结果标签显示配置名称；删除后切回免费 AI。
+- [ ] 从 0.1.5 升级：原来填过 Key 的 DeepSeek、OpenAI、Moonshot、Gemini 出现在 AI 列表里，不用重新填 Key。
 - [ ] 选择 DeepL 并配置 Key：DeepL 只出现在机器翻译选项，不能作为 AI 引擎选择；译文标签显示 DeepL。
-- [ ] 选择 Ollama：确认请求只到本机 Ollama 地址，模型选择与结果标签对应。
+- [ ] 添加 Ollama：确认请求只到所填的地址（开着系统代理时也不经过代理），模型选择与结果标签对应。
 - [ ] 检查卡片实际显示的服务标签与网络目标一致；仅检查下拉框不足以证明请求路由正确。
 
 ## 4. 隐私与本地模式（真实 Windows 手动）

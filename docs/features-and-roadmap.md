@@ -35,13 +35,13 @@
 
 | 能力 | 说明 |
 |------|------|
-| 机器翻译 | Google、MyMemory、DeepL、离线 OPUS-MT |
-| AI | 免费公共服务、DeepSeek、OpenAI、Moonshot、Gemini、Ollama |
-| 多 Key / 厂商 | OpenAI 兼容适配、预置厂商、Key 存 Windows 凭据（DPAPI） |
+| 机器翻译 | Google、微软、DeepL、离线 OPUS-MT |
+| AI | 免费 AI（B 站 Index-Translate）；自定义服务按接口添加：OpenAI 兼容、Responses、Anthropic、Gemini、Ollama |
+| 多套配置 | 每套有名称、接口、地址、Key、模型；Key 存系统加密存储。见 `translation-services_spec.md` |
 | 显示方式 | 对照 / AI 优先 / 机器优先 / 自动 |
 | 母语 | 中 / 英 / 日，影响自动方向 |
-| 完全本地 | 仅离线 MT + Ollama |
-| 连接测试 | 设置里可测 AI 连接、探测 Ollama |
+| 完全本地 | 仅离线 MT + 本机 Ollama |
+| 连接测试 | 设置里可测 AI 连接、获取模型列表 |
 
 ### 4. 解释 / 润色 / 朗读
 

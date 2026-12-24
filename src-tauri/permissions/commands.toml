@@ -54,9 +54,9 @@ description = "Allows testing an AI provider connection with a minimal request."
 commands.allow = ["test_ai_connection"]
 
 [[permission]]
-identifier = "allow-detect-ollama"
-description = "Allows detecting a local Ollama instance and listing its models."
-commands.allow = ["detect_ollama"]
+identifier = "allow-ai-profiles"
+description = "Allows adding, changing and removing AI services and listing their models."
+commands.allow = ["save_ai_profile", "delete_ai_profile", "list_ai_models"]
 
 [[permission]]
 identifier = "allow-delete-key"

@@ -8,6 +8,7 @@ use async_trait::async_trait;
 use serde::Serialize;
 
 use crate::paragraph::Paragraph;
+use crate::ai::Profile;
 use crate::translate;
 
 /// One translated block plus its bounding box, positioned for the O5
@@ -126,10 +127,9 @@ pub fn mt_translator(source: String, model_dir: PathBuf, deepl_key: String) -> A
 
 /// AI 段落翻译（截图盖回原位只能显示一路译文，按设置选用）。
 pub struct AiTranslator {
-    pub source: String,
+    pub ai: Profile,
     pub style: Option<String>,
     pub native: String,
-    pub keys: translate::ProviderKeys,
 }
 
 #[async_trait]
@@ -139,13 +139,12 @@ impl BlockTranslator for AiTranslator {
         let (out, _service, err) = translate::translate_ai(
             text,
             target,
-            &self.source,
+            &self.ai,
             self.style.as_deref(),
             "translate",
             "standard",
             "",
             &self.native,
-            &self.keys,
             &on_chunk,
         )
         .await;
@@ -160,38 +159,13 @@ impl BlockTranslator for AiTranslator {
     }
 }
 
-pub fn ai_translator(
-    source: String,
-    style: Option<String>,
-    native: String,
-    keys: translate::ProviderKeys,
-) -> Arc<dyn BlockTranslator> {
-    Arc::new(AiTranslator {
-        source,
-        style,
-        native,
-        keys,
-    })
+pub fn ai_translator(ai: Profile, style: Option<String>, native: String) -> Arc<dyn BlockTranslator> {
+    Arc::new(AiTranslator { ai, style, native })
 }
 
-/// 盖回原位只能显示一路译文：ai-first / compare 用 AI；mt-first 用机器翻译；
-/// auto 则有可用 AI（含免费 / Ollama）时用 AI，否则机器翻译。
-pub fn prefer_ai_for_overlay(display_mode: &str, ai_source: &str, keys: &translate::ProviderKeys) -> bool {
-    let ai_ready = match ai_source {
-        "free" | "ollama" => true,
-        "deepseek" => !keys.deepseek.is_empty(),
-        "openai" => !keys.openai.is_empty(),
-        "moonshot" => !keys.moonshot.is_empty(),
-        "gemini" => !keys.gemini.is_empty(),
-        "deepl" => !keys.deepl.is_empty(),
-        _ => false,
-    };
-    match display_mode {
-        "ai-first" | "compare" => ai_ready,
-        "mt-first" => false,
-        "auto" => ai_ready,
-        _ => false,
-    }
+/// 盖回原位只能显示一路译文：只有 mt-first 用机器翻译。总有一个可用的 AI（至少有免费的）。
+pub fn prefer_ai_for_overlay(display_mode: &str) -> bool {
+    display_mode != "mt-first"
 }
 
 /// Translate every non-skipped paragraph concurrently, one request per block,
@@ -333,29 +307,6 @@ mod tests {
         assert!(blocks[0].translated.is_empty());
         assert!(blocks[0].error.is_empty());
         assert_eq!(blocks[1].translated, "T:正文");
-    }
-
-    #[test]
-    fn prefer_ai_follows_display_mode() {
-        let keys = translate::ProviderKeys {
-            deepl: String::new(),
-            deepseek: "sk".into(),
-            openai: String::new(),
-            moonshot: String::new(),
-            gemini: String::new(),
-            ollama_model: String::new(),
-        };
-        assert!(prefer_ai_for_overlay("ai-first", "deepseek", &keys));
-        assert!(prefer_ai_for_overlay("compare", "free", &keys));
-        assert!(!prefer_ai_for_overlay("mt-first", "deepseek", &keys));
-        assert!(!prefer_ai_for_overlay("ai-first", "deepseek", &translate::ProviderKeys {
-            deepl: String::new(),
-            deepseek: String::new(),
-            openai: String::new(),
-            moonshot: String::new(),
-            gemini: String::new(),
-            ollama_model: String::new(),
-        }));
     }
 
     #[tokio::test]
